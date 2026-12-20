@@ -1,5 +1,5 @@
 """Native desktop GUI. Python 3.10+ and Tk only; no third-party packages."""
-import json, queue, threading
+import json, queue, threading, subprocess, sys
 from dataclasses import fields, asdict
 from pathlib import Path
 import tkinter as tk
@@ -11,6 +11,7 @@ from demo import generate
 from fs_tools import probe_partitions, restore_btrfs, restore_tsk, trusted_system_tool
 from hardware_probe import scan
 from acquisition import T48_PROFILE, NativeReader, default_reader, MODELS, import_vendor_dump
+from updater import check_update, install_update, install_root, RESTART_CODE
 
 class App(tk.Tk):
     def __init__(self):
@@ -58,8 +59,109 @@ class App(tk.Tk):
         status=ttk.Frame(body);status.pack(fill="x",pady=(8,4));self.status=tk.StringVar(value="Готов к работе");ttk.Label(status,textvariable=self.status).pack(side="left");ttk.Button(status,text="Найти XGecu USB",command=self.find_programmers).pack(side="right",padx=4);self.cancelbtn=ttk.Button(status,text="Отмена",command=self.stop.set,state="disabled");self.cancelbtn.pack(side="right")
         self.progress=ttk.Progressbar(body,maximum=100);self.progress.pack(fill="x");self.log=tk.Text(body,height=7,font=("Consolas",10),bg="#f8fafc",fg="#203044",relief="flat",state="disabled");self.log.pack(fill="both",pady=(8,0))
         self.note("Режим только чтения. T48 — экспериментальная SPI NAND без Xgpro; T76 — экспериментальное RAW с OOB; T56 — каталог и импорт.")
+        self.setup_updates()
         self.after(100,self.poll);self.protocol("WM_DELETE_WINDOW",self.close)
         if self.reader_path.get():self.after(250,self.detect_reader)
+    def setup_updates(self):
+        self.restart_requested=False
+        self.update_checking=False
+        self.update_manual=False
+        self.update_release=None
+        self.update_offer_pending=False
+        self.update_events=queue.Queue()
+        self.update_status=tk.StringVar(value="Проверка обновлений ещё не выполнялась")
+        self.about_window=None
+        menu=tk.Menu(self)
+        about=tk.Menu(menu,tearoff=False)
+        about.add_command(label="О программе…",command=self.show_about)
+        about.add_command(label="Проверить обновления",command=lambda:self.check_updates(manual=True))
+        about.add_command(label="Установить доступное обновление",command=self.offer_update)
+        menu.add_cascade(label="О программе",menu=about)
+        self.configure(menu=menu)
+        self.after(100,self.poll_updates)
+        self.after(900,self.check_updates)
+
+    def show_about(self):
+        if self.about_window is not None and self.about_window.winfo_exists():
+            self.about_window.lift();return
+        window=tk.Toplevel(self)
+        self.about_window=window
+        window.title("О программе")
+        window.transient(self)
+        window.resizable(False,False)
+        panel=ttk.Frame(window,padding=18);panel.pack(fill="both",expand=True)
+        ttk.Label(panel,text="NAND Recovery Studio",font=("Segoe UI",16,"bold")).pack(anchor="w")
+        ttk.Label(panel,text=f"Версия {VERSION}",font=("Segoe UI",11)).pack(anchor="w",pady=(4,8))
+        ttk.Label(panel,text="Проверка обновлений: GitHub Releases",wraplength=390).pack(anchor="w")
+        ttk.Label(panel,textvariable=self.update_status,wraplength=390).pack(anchor="w",pady=(8,12))
+        row=ttk.Frame(panel);row.pack(fill="x")
+        ttk.Button(row,text="Проверить обновления",command=lambda:self.check_updates(manual=True)).pack(side="left")
+        ttk.Button(row,text="Установить",command=self.offer_update).pack(side="left",padx=5)
+        ttk.Button(row,text="Закрыть",command=window.destroy).pack(side="right")
+
+    def check_updates(self,manual=False):
+        if self.update_checking:
+            self.update_manual=self.update_manual or manual
+            if manual:self.show_about()
+            return
+        if manual:self.show_about()
+        self.update_checking=True;self.update_manual=manual
+        self.update_status.set("Проверяем GitHub…")
+        def run():
+            try:self.update_events.put(("checked",check_update(VERSION)))
+            except Exception as e:self.update_events.put(("error",str(e)))
+        threading.Thread(target=run,daemon=True).start()
+
+    def poll_updates(self):
+        try:
+            while True:
+                kind,value=self.update_events.get_nowait()
+                self.update_checking=False
+                manual=self.update_manual;self.update_manual=False
+                self.update_offer_pending=False
+                if kind=="error":
+                    self.update_release=None
+                    self.update_status.set(f"Не удалось проверить: {value}")
+                    if manual:self.note(f"Обновление: {value}")
+                elif value is None:
+                    self.update_release=None
+                    self.update_status.set("Новых опубликованных версий нет.")
+                else:
+                    self.update_release=value
+                    self.update_status.set(f"Доступна версия {value.version} ({value.size/1024**2:.1f} МиБ)")
+                    self.note(self.update_status.get())
+                    # Never interrupt an active USB read or recovery operation.
+                    if not self.busy:self.offer_update()
+                    else:self.update_offer_pending=True
+        except queue.Empty:pass
+        if self.update_offer_pending and not self.busy:
+            self.update_offer_pending=False
+            if self.update_release is not None:self.offer_update()
+        if not self.restart_requested:self.after(100,self.poll_updates)
+
+    def offer_update(self):
+        self.update_offer_pending=False
+        release=self.update_release
+        if release is None:
+            self.show_about()
+            if not self.update_checking:self.check_updates(manual=True)
+            return
+        if self.busy:
+            messagebox.showinfo("Обновление","Дождитесь завершения активной операции. Затем выберите «Установить доступное обновление».")
+            return
+        if not messagebox.askyesno("Доступно обновление",
+            f"Установить версию {release.version} вместо {VERSION}?\n\n"
+            "Архив будет загружен из GitHub Releases и проверен по SHA-256. "
+            "Программа перезапустится; сохраните открытый профиль. "
+            "Исходные дампы, образы и старые версии не изменяются."):
+            return
+        root=install_root(__file__)
+        def done(r):
+            self.update_status.set(f"Версия {r['version']} установлена")
+            self.restart_requested=True
+            self.destroy()
+        self.start(lambda:install_update(release,root,VERSION,self.notify,self.stop.is_set),done)
+
     def acquisition_tab(self,parent):
         self.reader_path=tk.StringVar(value=default_reader())
         self.algorithm_path=tk.StringVar()
@@ -305,6 +407,7 @@ class App(tk.Tk):
                     for b in (self.buildbtn,self.extbtn,self.checkbtn,*self.acq_buttons):b.config(state="normal")
                     if k=="done":
                         self.progress["value"]=100;self.status.set("Выполнено — проверьте отчёт");self.note(json.dumps(v,ensure_ascii=False,indent=2));cb(v)
+                        if self.restart_requested:return
                     else:self.status.set("Операция остановлена");self.note(v);messagebox.showerror("Операция остановлена",v)
         except queue.Empty:pass
         self.after(100,self.poll)
@@ -317,4 +420,11 @@ class App(tk.Tk):
         if self.busy:
             messagebox.showinfo("Операция выполняется","Нажмите «Отмена» и дождитесь завершения.");return
         self.destroy()
-if __name__=="__main__":App().mainloop()
+if __name__=="__main__":
+    app=App()
+    app.mainloop()
+    if app.restart_requested:
+        if "--launcher-child" in sys.argv:
+            raise SystemExit(RESTART_CODE)
+        root=install_root(__file__)
+        subprocess.Popen([sys.executable,"-E","-s",str(root/"launcher.py")],cwd=root)

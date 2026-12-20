@@ -2,13 +2,13 @@
 cd /d "%~dp0"
 where py >nul 2>nul
 if errorlevel 1 goto python
-py -3 gui.py
+py -3 launcher.py
 if errorlevel 1 pause
 goto end
 :python
 where python >nul 2>nul
 if errorlevel 1 goto missing
-python gui.py
+python launcher.py
 if errorlevel 1 pause
 goto end
 :missing

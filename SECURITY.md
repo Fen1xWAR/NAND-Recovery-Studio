@@ -1,7 +1,7 @@
 # Security policy
 
 ## Supported development version
-The current experimental version (0.2.2) is the only version maintained.
+The current experimental version (0.2.3) is the only version maintained.
 This software is **not** a forensic-certified product. Never use irreplaceable
 media for testing. T76 native raw NAND acquisition is experimental; T48 has a profile-locked experimental software SPI path; T56 raw acquisition is disabled; vendor-dump import does not claim chip ID or USB verification. A wrong chip/adapter or firmware can cause physical damage even during a read.
 
@@ -46,3 +46,10 @@ remove it from all references before public sharing.
 The project has no third-party Python package dependencies. The hardening
 review is not an exhaustive audit; external utilities, OS-specific paths,
 USB and real-device behavior require separate testing.
+
+## Update security
+- Startup checks only public release metadata for the hardcoded repository, with system TLS, no tokens or uploads. Offline failures do not block recovery.
+- Installation is user-confirmed; only strictly newer numeric versions, matching platform and exact asset URL, uploaded state and GitHub SHA-256 are accepted. Redirect hosts, transfer sizes, archive entry names/types/count and decompressed bytes are bounded. No extractall, execution of downloaded scripts before verification, arbitrary destinations, shell or administrator privileges.
+- Verified archives are installed into a fresh private version directory; the launcher switches an atomically replaced pointer. The original installation, previous versions, and user data remain untouched. Existing version directories are not overwritten. A cooperative update lock prevents simultaneous updates; a stale lock requires manual recovery.
+- SHA-256 from GitHub over HTTPS protects against transmission/corruption and inconsistent release files, not a compromised publisher account or local attacker with write access to the install folder. No independent code-signing key is used. Use only a trusted local app directory.
+- Release publishing is confined to the post-test main-branch CI job with contents:write; test jobs are read-only. Draft release assets are verified before public activation.

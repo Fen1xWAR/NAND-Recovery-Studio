@@ -41,8 +41,23 @@ test_modified_input_rejected (test_security.SecurityTests.test_modified_input_re
 test_safe_names (test_security.SecurityTests.test_safe_names) ... ok
 test_short_gpt_header (test_security.SecurityTests.test_short_gpt_header) ... ok
 test_tsk_requires_absolute_named_binary (test_security.SecurityTests.test_tsk_requires_absolute_named_binary) ... ok
+test_archive_path_traversal_rejected (test_updater.UpdateTests.test_archive_path_traversal_rejected) ... ok
+test_cancel_and_collision_preserve_active (test_updater.UpdateTests.test_cancel_and_collision_preserve_active) ... ok
+test_concurrent_update_lock (test_updater.UpdateTests.test_concurrent_update_lock) ... ok
+test_damaged_pointer_cannot_escape (test_updater.UpdateTests.test_damaged_pointer_cannot_escape) ... ok
+test_incomplete_download_never_activates (test_updater.UpdateTests.test_incomplete_download_never_activates) ... ok
+test_install_new_version_and_preserve_user_data (test_updater.UpdateTests.test_install_new_version_and_preserve_user_data) ... ok
+test_missing_and_wrong_manifest (test_updater.UpdateTests.test_missing_and_wrong_manifest) ... ok
+test_numeric_version_order_and_equal (test_updater.UpdateTests.test_numeric_version_order_and_equal) ... ok
+test_parse_exact_asset_and_digest (test_updater.UpdateTests.test_parse_exact_asset_and_digest) ... ok
+test_pointer_failure_leaves_old_app (test_updater.UpdateTests.test_pointer_failure_leaves_old_app) ... ok
+test_redirect_restricts_hosts_and_tls (test_updater.UpdateTests.test_redirect_restricts_hosts_and_tls) ... ok
+test_startup_network_check (test_updater.UpdateTests.test_startup_network_check) ... ok
+test_symlink_entry_rejected (test_updater.UpdateTests.test_symlink_entry_rejected) ... ok
+test_symlink_version_store_rejected (test_updater.UpdateTests.test_symlink_version_store_rejected) ... ok
+test_wrong_digest_aborts_without_activation (test_updater.UpdateTests.test_wrong_digest_aborts_without_activation) ... ok
 
 ----------------------------------------------------------------------
-Ran 43 tests in 1.347s
+Ran 58 tests in 1.478s
 
 OK

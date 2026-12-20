@@ -136,7 +136,7 @@ class NativeReader:
     def _check(self,cwd,cancel=lambda:False):
         r=self._invoke(["version"],cwd,cancel=cancel)
         if r.get("event")!="version" or r.get("abi")!=ABI or r.get("driver")!="minipro-core 0.16.0":
-            raise RecoveryError("Несовместимый USB-драйвер; используйте сборку NAND Studio 0.2.2")
+            raise RecoveryError("Несовместимый USB-драйвер; используйте актуальную сборку NAND Studio")
     def probe(self, cancel=lambda:False):
         with tempfile.TemporaryDirectory(prefix="nrs-probe-") as tmp:
             self._check(tmp,cancel)

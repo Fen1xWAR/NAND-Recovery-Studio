@@ -27,9 +27,60 @@ jobs:
       - run: python package_native.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: NAND-Recovery-Studio-0.2.2-${{ matrix.os }}
+          name: native-${{ matrix.os }}
           path: |
             dist/*.zip
-            dist/*.tar.gz
           if-no-files-found: error
           retention-days: 30
+  publish:
+    name: Publish versioned release
+    needs: native
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: nrs-release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Publish only a new version after both native builds pass
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'from recovery import VERSION; print(VERSION)')"
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          TAG="v$VERSION"
+          if release="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$release" == "true" ]]; then
+              echo "Draft $TAG exists. Verify it manually before publishing."
+              exit 1
+            fi
+            echo "Release $TAG already published; not overwriting."
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG exists without release; refusing to reuse it."
+            exit 1
+          fi
+          if LAST="$(gh release view --json tagName --jq '.tagName' 2>/dev/null)"; then
+            python3 -c 'from updater import version_tuple; import sys; assert version_tuple(sys.argv[1]) > version_tuple(sys.argv[2][1:]), "Refusing to publish an older version as latest"' "$VERSION" "$LAST"
+          fi
+          gh run download "$GITHUB_RUN_ID" --name native-windows-latest --name native-ubuntu-latest --dir release-downloads
+          WIN="release-downloads/native-windows-latest/NAND-Recovery-Studio-$VERSION-Windows-x64.zip"
+          LIN="release-downloads/native-ubuntu-latest/NAND-Recovery-Studio-$VERSION-Linux-x64.zip"
+          test -f "$WIN" && test -f "$LIN"
+          sha256sum "$WIN" "$LIN"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "NAND Recovery Studio $VERSION" --generate-notes --draft "$WIN" "$LIN"
+          RELEASE_ID="$(gh release view "$TAG" --json databaseId --jq '.databaseId')"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release-metadata.json
+          python3 -c 'import json, hashlib, sys; from pathlib import Path; a={x["name"]:x for x in json.load(open("release-metadata.json"))["assets"]}; assert len(a)==2; assert all(a[p.name]["state"]=="uploaded" and a[p.name]["size"]==p.stat().st_size and a[p.name]["digest"]=="sha256:"+hashlib.sha256(p.read_bytes()).hexdigest() for p in map(Path,sys.argv[1:])), "Release asset integrity mismatch"' "$WIN" "$LIN"
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,tagName,assets

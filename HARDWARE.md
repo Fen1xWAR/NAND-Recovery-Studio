@@ -1,4 +1,4 @@
-# Чтение NAND из NAND Recovery Studio 0.2.2
+# Чтение NAND из NAND Recovery Studio 0.2.3
 
 ## Состояние совместимости
 
