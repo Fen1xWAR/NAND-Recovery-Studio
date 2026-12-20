@@ -1,9 +1,9 @@
 # Security policy
 
 ## Supported development version
-The current experimental version (0.1.1) is the only version maintained.
+The current experimental version (0.2.0) is the only version maintained.
 This software is **not** a forensic-certified product. Never use irreplaceable
-media for testing. Native physical NAND reading remains disabled.
+media for testing. T76 native raw NAND acquisition is experimental; T48/T56 raw acquisition is disabled. A wrong chip/adapter or firmware can cause physical damage even during a read.
 
 ## Reporting vulnerabilities
 Do not post sensitive acquisitions, real raw dumps, recovered documents,
@@ -31,6 +31,7 @@ reporting is enabled, use the repository's Security tab.
   dedicated non-admin VM with an isolated destination for suspicious images.
   Never mount or execute recovered content automatically. A cancellation kills
   the local child process; WSL process termination is not hardware-verified.
+- The native worker uses minipro-core 0.16.0 (GPL-3.0-or-later) and exposes only probe, catalog and read. Use only a trusted locally built executable and trusted compatible algorithm.xml. It checks physical model and chip ID, size/OOB, and creates a new file. No voltage overrides or flash/erase operations. Do not treat this as a hardware write blocker. Cancellation is cooperative; disconnect USB if the worker hangs.
 - CI uses read-only repository permission, commit-pinned official actions,
   no credential persistence and no pull_request_target workflow. Dependabot
   checks updates. Tests use synthetic fixtures only.

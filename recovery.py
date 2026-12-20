@@ -5,7 +5,7 @@ from pathlib import Path
 from dataclasses import dataclass, asdict
 from safety import RecoveryError, Cancelled, regular_stat, open_regular, target_path, new_file, unlink_owned, identity, fingerprint
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 @dataclass
 class Profile:

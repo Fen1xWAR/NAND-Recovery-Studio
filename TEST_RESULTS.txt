@@ -1,3 +1,15 @@
+test_cancel_no_output (test_acquisition.AcquisitionTests.test_cancel_no_output) ... ok
+test_no_overwrite (test_acquisition.AcquisitionTests.test_no_overwrite) ... ok
+test_pre_cancel (test_acquisition.AcquisitionTests.test_pre_cancel) ... ok
+test_probe_and_catalog (test_acquisition.AcquisitionTests.test_probe_and_catalog) ... ok
+test_process_json_protocol (test_acquisition.AcquisitionTests.test_process_json_protocol) ... ok
+test_process_no_override_env (test_acquisition.AcquisitionTests.test_process_no_override_env) ... ok
+test_short_dump_rejected (test_acquisition.AcquisitionTests.test_short_dump_rejected) ... ok
+test_success_and_report (test_acquisition.AcquisitionTests.test_success_and_report) ... ok
+test_t48_t56_blocked (test_acquisition.AcquisitionTests.test_t48_t56_blocked) ... ok
+test_validate_geometry_and_chip (test_acquisition.AcquisitionTests.test_validate_geometry_and_chip) ... ok
+test_wrong_id_no_output (test_acquisition.AcquisitionTests.test_wrong_id_no_output) ... ok
+test_wrong_model_no_read (test_acquisition.AcquisitionTests.test_wrong_model_no_read) ... ok
 test_linux_fixture (test_hardware_probe.TestHardwareProbe.test_linux_fixture) ... ok
 test_t48_t56_shared_id (test_hardware_probe.TestHardwareProbe.test_t48_t56_shared_id) ... ok
 test_t76 (test_hardware_probe.TestHardwareProbe.test_t76) ... ok
@@ -25,6 +37,6 @@ test_short_gpt_header (test_security.SecurityTests.test_short_gpt_header) ... ok
 test_tsk_requires_absolute_named_binary (test_security.SecurityTests.test_tsk_requires_absolute_named_binary) ... ok
 
 ----------------------------------------------------------------------
-Ran 25 tests in 1.355s
+Ran 37 tests in 1.554s
 
 OK

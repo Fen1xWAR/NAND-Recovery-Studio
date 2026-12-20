@@ -10,6 +10,7 @@ from fat import extract_fat
 from demo import generate
 from fs_tools import probe_partitions, restore_btrfs, restore_tsk, trusted_system_tool
 from hardware_probe import scan
+from acquisition import NativeReader, default_reader, MODELS
 
 class App(tk.Tk):
     def __init__(self):
@@ -20,7 +21,7 @@ class App(tk.Tk):
         tk.Label(top,text="NAND Recovery Studio",font=("Segoe UI",20,"bold"),bg="#172941",fg="white").pack(anchor="w",padx=20,pady=(8,0))
         tk.Label(top,text="Многокристальное восстановление  •  RAW NAND  /  логический образ  /  файлы",font=("Segoe UI",10),bg="#172941",fg="#b4cbe0").pack(anchor="w",padx=20)
         body=ttk.Frame(self,padding=12);body.pack(fill="both",expand=True)
-        self.nb=ttk.Notebook(body);self.nb.pack(fill="both",expand=True);build=ttk.Frame(self.nb,padding=12);ext=ttk.Frame(self.nb,padding=12);self.nb.add(build,text="  1. Реконструкция NAND  ");self.nb.add(ext,text="  2. Извлечение файлов  ")
+        self.nb=ttk.Notebook(body);self.nb.pack(fill="both",expand=True);build=ttk.Frame(self.nb,padding=12);ext=ttk.Frame(self.nb,padding=12);acq=ttk.Frame(self.nb,padding=12);self.nb.add(acq,text="  1. Чтение NAND  ");self.nb.add(build,text="  2. Реконструкция NAND  ");self.nb.add(ext,text="  3. Извлечение файлов  ");self.acquisition_tab(acq)
         build.columnconfigure(0,weight=3);build.columnconfigure(1,weight=2);build.rowconfigure(0,weight=1)
         chips=ttk.LabelFrame(build,text="Дампы чипов / каналов в порядке чтения",padding=8);chips.grid(row=0,column=0,sticky="nsew",padx=(0,8))
         listframe=ttk.Frame(chips);listframe.pack(fill="both",expand=True)
@@ -56,8 +57,106 @@ class App(tk.Tk):
         self.extbtn=ttk.Button(ext,text="Извлечь файлы",style="Accent.TButton",command=self.extract);self.extbtn.pack(anchor="e")
         status=ttk.Frame(body);status.pack(fill="x",pady=(8,4));self.status=tk.StringVar(value="Готов к работе");ttk.Label(status,textvariable=self.status).pack(side="left");ttk.Button(status,text="Найти XGecu USB",command=self.find_programmers).pack(side="right",padx=4);self.cancelbtn=ttk.Button(status,text="Отмена",command=self.stop.set,state="disabled");self.cancelbtn.pack(side="right")
         self.progress=ttk.Progressbar(body,maximum=100);self.progress.pack(fill="x");self.log=tk.Text(body,height=7,font=("Consolas",10),bg="#f8fafc",fg="#203044",relief="flat",state="disabled");self.log.pack(fill="both",pady=(8,0))
-        self.note("Режим только чтения. Прямое подключение T48/T76 не реализовано — используйте RAW-дампы Xgpro с OOB.")
+        self.note("Режим только чтения. T76 — экспериментальное нативное чтение с OOB; T48/T56 — обнаружение, RAW пока через Xgpro.")
         self.after(100,self.poll);self.protocol("WM_DELETE_WINDOW",self.close)
+        if self.reader_path.get():self.after(250,self.detect_reader)
+    def acquisition_tab(self,parent):
+        self.reader_path=tk.StringVar(value=default_reader())
+        self.algorithm_path=tk.StringVar()
+        self.programmer_model=tk.StringVar(value="T76")
+        self.marking=tk.StringVar()
+        self.selected_chip=tk.StringVar()
+        self.dump_dir=tk.StringVar()
+        self.dump_number=tk.StringVar(value="1")
+        self.acq_status=tk.StringVar(value="Подключите один XGecu и нажмите «Найти».")
+        self.geometry_info=tk.StringVar(value="Выберите точную маркировку и корпус микросхемы.")
+        self.catalog={}
+        self.pathrow(parent,"USB-драйвер",self.reader_path,lambda:self.choose_open(self.reader_path))
+        r=ttk.Frame(parent);r.pack(fill="x",pady=4)
+        ttk.Label(r,text="Программатор",width=19).pack(side="left")
+        self.model_box=ttk.Combobox(r,textvariable=self.programmer_model,values=MODELS,state="readonly",width=12);self.model_box.pack(side="left",padx=5)
+        self.model_box.bind("<<ComboboxSelected>>",self.clear_catalog)
+        self.detectbtn=ttk.Button(r,text="Найти",command=self.detect_reader);self.detectbtn.pack(side="left",padx=5)
+        ttk.Label(parent,textvariable=self.acq_status,wraplength=820).pack(anchor="w",pady=4)
+        self.pathrow(parent,"algorithm.xml (T76)",self.algorithm_path,lambda:self.choose_open(self.algorithm_path))
+        r=ttk.Frame(parent);r.pack(fill="x",pady=4)
+        ttk.Label(r,text="Маркировка NAND",width=19).pack(side="left")
+        e=ttk.Entry(r,textvariable=self.marking);e.pack(side="left",fill="x",expand=True,padx=5)
+        e.bind("<Return>",lambda _:self.search_chips())
+        self.searchbtn=ttk.Button(r,text="Поиск чипа",command=self.search_chips);self.searchbtn.pack(side="right")
+        r=ttk.Frame(parent);r.pack(fill="x",pady=4)
+        ttk.Label(r,text="Точная модель",width=19).pack(side="left")
+        self.chipbox=ttk.Combobox(r,textvariable=self.selected_chip,state="readonly");self.chipbox.pack(side="left",fill="x",expand=True,padx=5)
+        self.chipbox.bind("<<ComboboxSelected>>",self.show_chip)
+        ttk.Label(parent,textvariable=self.geometry_info,wraplength=820).pack(anchor="w",pady=5)
+        self.pathrow(parent,"Папка дампов",self.dump_dir,self.choose_dump_dir)
+        r=ttk.Frame(parent);r.pack(fill="x",pady=4)
+        ttk.Label(r,text="Номер чипа SSD",width=19).pack(side="left")
+        ttk.Spinbox(r,textvariable=self.dump_number,from_=1,to=9999,width=9).pack(side="left",padx=5)
+        self.readbtn=ttk.Button(r,text="Читать NAND",style="Accent.TButton",command=self.read_chip);self.readbtn.pack(side="right")
+        self.acq_buttons=(self.detectbtn,self.searchbtn,self.readbtn)
+        ttk.Label(parent,text="T76: экспериментальный USB-драйвер, однокристальная x8 NAND с OOB. T48/T56: пока только определение модели. Не используйте единственную копию важных данных. Сверьте напряжение, корпус, адаптер и распиновку по документации. Сначала тест на ненужном чипе.",wraplength=820).pack(anchor="w",pady=8)
+        ttk.Label(parent,text="После чтения замените чип и нажмите «Читать NAND» снова. Полные дампы появятся в реконструкции; номер увеличивается автоматически.",wraplength=820).pack(anchor="w",pady=4)
+    def choose_dump_dir(self):
+        p=filedialog.askdirectory(title="Папка для исходных дампов всех чипов SSD")
+        if p:self.dump_dir.set(p)
+    def clear_catalog(self,event=None):
+        self.catalog={};self.selected_chip.set("");self.chipbox["values"]=()
+        self.geometry_info.set("Выберите точную маркировку и корпус микросхемы.")
+    def detect_reader(self):
+        if self.busy:return
+        try:
+            if not self.reader_path.get().strip():
+                r=scan();self.note(json.dumps(r,ensure_ascii=False,indent=2))
+                self.acq_status.set(f"USB: {len(r['devices'])}; для точного определения установите нативный драйвер из инструкции.")
+                return
+            reader=NativeReader(self.reader_path.get().strip())
+            def done(r):
+                self.programmer_model.set(r["model"]);self.clear_catalog()
+                status="экспериментальный RAW NAND" if r["raw_nand_candidate"] else "только обнаружение, RAW NAND пока недоступен"
+                self.acq_status.set(f"{r['model']} • прошивка {r['firmware']} • {status}")
+            self.start(lambda:reader.probe(self.stop.is_set),done)
+        except Exception as e:messagebox.showerror("Программатор",str(e))
+    def search_chips(self):
+        if self.busy:return
+        try:
+            reader=NativeReader(self.reader_path.get().strip());model=self.programmer_model.get();marking=self.marking.get().strip()
+            self.clear_catalog()
+            def done(rows):
+                if self.programmer_model.get()!=model:return
+                self.catalog={x["chip"]:x for x in rows}
+                self.chipbox["values"]=tuple(self.catalog)
+                if len(rows)==1:self.selected_chip.set(rows[0]["chip"]);self.show_chip()
+                elif not rows:self.geometry_info.set("Совместимая RAW NAND не найдена. Проверьте маркировку/корпус.")
+                else:self.geometry_info.set(f"Найдено {len(rows)} вариантов. Выберите точную модель из списка.")
+            self.start(lambda:reader.search(model,marking,self.stop.is_set),done)
+        except Exception as e:messagebox.showerror("Каталог NAND",str(e))
+    def show_chip(self,event=None):
+        row=self.catalog.get(self.selected_chip.get())
+        if row:self.geometry_info.set(f"{row['page_size']} + {row['spare_size']} OOB, {row['pages_per_block']} стр./блок; {row['blocks']:,} блоков; RAW {row['bytes']:,} байт; ID {row['chip_id']}")
+    def read_chip(self):
+        if self.busy:return
+        try:
+            model=self.programmer_model.get();row=self.catalog.get(self.selected_chip.get());folder=self.dump_dir.get().strip();algorithm=self.algorithm_path.get().strip()
+            if model!="T76":raise RecoveryError("Нативный RAW-протокол T48/T56 ещё не реализован. Используйте Xgpro Hard Copy + OOB.")
+            if not row:raise RecoveryError("Сначала выберите точную модель в каталоге NAND")
+            if not folder or not algorithm:raise RecoveryError("Укажите папку дампов и algorithm.xml")
+            number=int(self.dump_number.get())
+            if not 1<=number<=9999:raise RecoveryError("Номер чипа: 1–9999")
+            path=Path(folder).resolve()/f"chip_{number:04d}.bin";reader=NativeReader(self.reader_path.get().strip())
+            if not messagebox.askyesno("Экспериментальное чтение",f"Чип {row['chip']} • {model}.\n\nПодтвердите точную маркировку, корпус, питание и адаптер согласно документации. Только тестовый чип, не единственная копия данных. Эта реализация не подтверждена нами на реальном оборудовании и рассчитана на один LUN/plane. Продолжить?"):return
+            def done(r):
+                if r.get("uniform_data"):
+                    self.note("Внимание: весь дамп 00 или FF. Проверьте контакт/сравните с Xgpro; автоматически не добавлен.")
+                elif not self.paths or (self.vars["page_size"].get()==str(r["page_size"]) and self.vars["spare_size"].get()==str(r["spare_size"]) and self.vars["header_bytes"].get()=="0"):
+                    if not self.paths:
+                        self.vars["page_size"].set(str(r["page_size"]));self.vars["spare_size"].set(str(r["spare_size"]));self.vars["header_bytes"].set("0")
+                    if r["output_path"] not in self.paths:self.paths.append(r["output_path"]);self.refresh()
+                else:self.note("Дамп сохранён, но отличается геометрия; добавьте вручную после проверки.")
+                self.dump_number.set(str(min(9999,number+1)))
+                self.acq_status.set(f"Чип {number:04d} сохранён. SHA-256 в отчёте. Замените чип при отключённой операции.")
+            self.start(lambda:reader.read(model,row,algorithm,path,self.notify,self.stop.is_set),done)
+        except Exception as e:messagebox.showerror("Чтение NAND",str(e))
     def pathrow(self,parent,label,var,fn):
         r=ttk.Frame(parent);r.pack(fill="x",pady=4);ttk.Label(r,text=label,width=19).pack(side="left");ttk.Entry(r,textvariable=var).pack(side="left",fill="x",expand=True,padx=5);ttk.Button(r,text="Выбрать…",command=fn).pack(side="right")
     def note(self,msg):
@@ -125,7 +224,7 @@ class App(tk.Tk):
         self.busy=True;self.stop.clear();self.progress["value"]=0
         with self.progress_lock:self.pending_progress=None
         self.status.set("Выполняется…");self.cancelbtn.config(state="normal")
-        for b in (self.buildbtn,self.extbtn,self.checkbtn):b.config(state="disabled")
+        for b in (self.buildbtn,self.extbtn,self.checkbtn,*self.acq_buttons):b.config(state="disabled")
         def run():
             try:self.events.put(("done",work(),on_success))
             except Exception as e:self.events.put(("error",str(e),None))
@@ -178,7 +277,7 @@ class App(tk.Tk):
                     if total:self.progress["value"]=100*n/total
                 else:
                     self.busy=False;self.cancelbtn.config(state="disabled")
-                    for b in (self.buildbtn,self.extbtn,self.checkbtn):b.config(state="normal")
+                    for b in (self.buildbtn,self.extbtn,self.checkbtn,*self.acq_buttons):b.config(state="normal")
                     if k=="done":
                         self.progress["value"]=100;self.status.set("Выполнено — проверьте отчёт");self.note(json.dumps(v,ensure_ascii=False,indent=2));cb(v)
                     else:self.status.set("Операция остановлена");self.note(v);messagebox.showerror("Операция остановлена",v)
@@ -187,7 +286,7 @@ class App(tk.Tk):
     def find_programmers(self):
         if self.busy:return
         try:
-            r=scan();self.note(json.dumps(r,ensure_ascii=False,indent=2));self.status.set(f"USB-устройств XGecu: {len(r['devices'])} (чтение NAND пока недоступно)")
+            r=scan();self.note(json.dumps(r,ensure_ascii=False,indent=2));self.status.set(f"USB-устройств XGecu: {len(r['devices'])}; точная модель — в разделе чтения")
         except Exception as e:messagebox.showerror("USB",str(e))
     def close(self):
         if self.busy:

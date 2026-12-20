@@ -42,3 +42,12 @@ __pycache__/
 !demo_data/oob-map/chip_03.bin
 !demo_data/oob-map/chip_04.bin
 !demo_data/expected.img
+
+# Local USB worker artifacts and vendor-only FPGA databases.
+/native-reader/target/
+/bin/
+/dist/
+algorithm.xml
+infoic.xml
+logicic.xml
+custom-infoic.xml
