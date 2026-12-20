@@ -4,7 +4,7 @@ from pathlib import Path
 from acquisition import EXE
 ROOT=Path(__file__).resolve().parent
 def package():
-    dist=ROOT/"dist";dest=dist/"NAND-Recovery-Studio-0.2.0"
+    dist=ROOT/"dist";dest=dist/"NAND-Recovery-Studio-0.2.1"
     if dest.exists():raise RuntimeError("Package staging folder already exists")
     dest.mkdir(parents=True)
     for name in ("README.md","HARDWARE.md","ROADMAP.md","SECURITY.md","TEST_RESULTS.txt",
@@ -18,5 +18,5 @@ def package():
     shutil.copy2(ROOT/"native-reader"/"target"/"release"/EXE,dest/"bin"/EXE)
     platform="Windows-x64" if os.name=="nt" else "Linux-x64"
     fmt="zip" if os.name=="nt" else "gztar"
-    print(shutil.make_archive(str(dist/f"NAND-Recovery-Studio-0.2.0-{platform}"),fmt,root_dir=dist,base_dir=dest.name))
+    print(shutil.make_archive(str(dist/f"NAND-Recovery-Studio-0.2.1-{platform}"),fmt,root_dir=dist,base_dir=dest.name))
 if __name__=="__main__":package()

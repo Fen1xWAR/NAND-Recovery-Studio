@@ -10,7 +10,7 @@ from fat import extract_fat
 from demo import generate
 from fs_tools import probe_partitions, restore_btrfs, restore_tsk, trusted_system_tool
 from hardware_probe import scan
-from acquisition import NativeReader, default_reader, MODELS
+from acquisition import NativeReader, default_reader, MODELS, import_vendor_dump
 
 class App(tk.Tk):
     def __init__(self):
@@ -57,13 +57,13 @@ class App(tk.Tk):
         self.extbtn=ttk.Button(ext,text="Извлечь файлы",style="Accent.TButton",command=self.extract);self.extbtn.pack(anchor="e")
         status=ttk.Frame(body);status.pack(fill="x",pady=(8,4));self.status=tk.StringVar(value="Готов к работе");ttk.Label(status,textvariable=self.status).pack(side="left");ttk.Button(status,text="Найти XGecu USB",command=self.find_programmers).pack(side="right",padx=4);self.cancelbtn=ttk.Button(status,text="Отмена",command=self.stop.set,state="disabled");self.cancelbtn.pack(side="right")
         self.progress=ttk.Progressbar(body,maximum=100);self.progress.pack(fill="x");self.log=tk.Text(body,height=7,font=("Consolas",10),bg="#f8fafc",fg="#203044",relief="flat",state="disabled");self.log.pack(fill="both",pady=(8,0))
-        self.note("Режим только чтения. T76 — экспериментальное нативное чтение с OOB; T48/T56 — обнаружение, RAW пока через Xgpro.")
+        self.note("Режим только чтения. T76 — экспериментальное нативное чтение с OOB; T48/T56 — обнаружение, каталог и проверяемый импорт RAW из Xgpro.")
         self.after(100,self.poll);self.protocol("WM_DELETE_WINDOW",self.close)
         if self.reader_path.get():self.after(250,self.detect_reader)
     def acquisition_tab(self,parent):
         self.reader_path=tk.StringVar(value=default_reader())
         self.algorithm_path=tk.StringVar()
-        self.programmer_model=tk.StringVar(value="T76")
+        self.programmer_model=tk.StringVar(value="T48")
         self.marking=tk.StringVar()
         self.selected_chip=tk.StringVar()
         self.dump_dir=tk.StringVar()
@@ -94,8 +94,9 @@ class App(tk.Tk):
         ttk.Label(r,text="Номер чипа SSD",width=19).pack(side="left")
         ttk.Spinbox(r,textvariable=self.dump_number,from_=1,to=9999,width=9).pack(side="left",padx=5)
         self.readbtn=ttk.Button(r,text="Читать NAND",style="Accent.TButton",command=self.read_chip);self.readbtn.pack(side="right")
-        self.acq_buttons=(self.detectbtn,self.searchbtn,self.readbtn)
-        ttk.Label(parent,text="T76: экспериментальный USB-драйвер, однокристальная x8 NAND с OOB. T48/T56: пока только определение модели. Не используйте единственную копию важных данных. Сверьте напряжение, корпус, адаптер и распиновку по документации. Сначала тест на ненужном чипе.",wraplength=820).pack(anchor="w",pady=8)
+        self.importbtn=ttk.Button(r,text="Импорт RAW из Xgpro",command=self.import_chip);self.importbtn.pack(side="right",padx=5)
+        self.acq_buttons=(self.detectbtn,self.searchbtn,self.readbtn,self.importbtn)
+        ttk.Label(parent,text="T76: экспериментальный USB-драйвер, однокристальная x8 NAND с OOB. T48/T56: обнаружение и каталог NAND; чтение через Xgpro, затем импорт RAW. Не используйте единственную копию важных данных. Сверьте напряжение, корпус, адаптер и распиновку по документации. Сначала тест на ненужном чипе.",wraplength=820).pack(anchor="w",pady=8)
         ttk.Label(parent,text="После чтения замените чип и нажмите «Читать NAND» снова. Полные дампы появятся в реконструкции; номер увеличивается автоматически.",wraplength=820).pack(anchor="w",pady=4)
     def choose_dump_dir(self):
         p=filedialog.askdirectory(title="Папка для исходных дампов всех чипов SSD")
@@ -138,25 +139,40 @@ class App(tk.Tk):
         if self.busy:return
         try:
             model=self.programmer_model.get();row=self.catalog.get(self.selected_chip.get());folder=self.dump_dir.get().strip();algorithm=self.algorithm_path.get().strip()
-            if model!="T76":raise RecoveryError("Нативный RAW-протокол T48/T56 ещё не реализован. Используйте Xgpro Hard Copy + OOB.")
+            if model!="T76":raise RecoveryError("Нативный RAW-протокол T48/T56 ещё не реализован. Считайте чип Xgpro Hard Copy + OOB, затем нажмите «Импорт RAW из Xgpro».")
             if not row:raise RecoveryError("Сначала выберите точную модель в каталоге NAND")
             if not folder or not algorithm:raise RecoveryError("Укажите папку дампов и algorithm.xml")
             number=int(self.dump_number.get())
             if not 1<=number<=9999:raise RecoveryError("Номер чипа: 1–9999")
             path=Path(folder).resolve()/f"chip_{number:04d}.bin";reader=NativeReader(self.reader_path.get().strip())
             if not messagebox.askyesno("Экспериментальное чтение",f"Чип {row['chip']} • {model}.\n\nПодтвердите точную маркировку, корпус, питание и адаптер согласно документации. Только тестовый чип, не единственная копия данных. Эта реализация не подтверждена нами на реальном оборудовании и рассчитана на один LUN/plane. Продолжить?"):return
-            def done(r):
-                if r.get("uniform_data"):
-                    self.note("Внимание: весь дамп 00 или FF. Проверьте контакт/сравните с Xgpro; автоматически не добавлен.")
-                elif not self.paths or (self.vars["page_size"].get()==str(r["page_size"]) and self.vars["spare_size"].get()==str(r["spare_size"]) and self.vars["header_bytes"].get()=="0"):
-                    if not self.paths:
-                        self.vars["page_size"].set(str(r["page_size"]));self.vars["spare_size"].set(str(r["spare_size"]));self.vars["header_bytes"].set("0")
-                    if r["output_path"] not in self.paths:self.paths.append(r["output_path"]);self.refresh()
-                else:self.note("Дамп сохранён, но отличается геометрия; добавьте вручную после проверки.")
-                self.dump_number.set(str(min(9999,number+1)))
-                self.acq_status.set(f"Чип {number:04d} сохранён. SHA-256 в отчёте. Замените чип при отключённой операции.")
+            def done(r):self.accept_acquisition(r,number)
             self.start(lambda:reader.read(model,row,algorithm,path,self.notify,self.stop.is_set),done)
         except Exception as e:messagebox.showerror("Чтение NAND",str(e))
+    def import_chip(self):
+        if self.busy:return
+        try:
+            model=self.programmer_model.get();row=self.catalog.get(self.selected_chip.get());folder=self.dump_dir.get().strip()
+            if not row or not folder:raise RecoveryError("Выберите точную модель NAND в каталоге и папку дампов")
+            number=int(self.dump_number.get())
+            if not 1<=number<=9999:raise RecoveryError("Номер чипа: 1–9999")
+            path=Path(folder).resolve()/f"chip_{number:04d}.bin"
+            source=filedialog.askopenfilename(title="Выберите полный RAW-файл Xgpro Hard Copy + OOB")
+            if not source:return
+            if not messagebox.askyesno("Импорт полного RAW","Подтвердите, что Xgpro прочитал всю NAND в режиме Hard Copy с Include Spare Area, без пропуска bad blocks и без заголовка. Размер файла будет проверен, но физическое содержимое и ID при импорте проверить нельзя."):return
+            self.start(lambda:import_vendor_dump(model,row,source,path,self.notify,self.stop.is_set),
+                       lambda r:self.accept_acquisition(r,number))
+        except Exception as e:messagebox.showerror("Импорт RAW",str(e))
+    def accept_acquisition(self,r,number):
+        if r.get("uniform_data"):
+            self.note("Внимание: весь дамп 00 или FF. Проверьте контакт/сравните с Xgpro; автоматически не добавлен.")
+        elif not self.paths or (self.vars["page_size"].get()==str(r["page_size"]) and self.vars["spare_size"].get()==str(r["spare_size"]) and self.vars["header_bytes"].get()=="0"):
+            if not self.paths:
+                self.vars["page_size"].set(str(r["page_size"]));self.vars["spare_size"].set(str(r["spare_size"]));self.vars["header_bytes"].set("0")
+            if r["output_path"] not in self.paths:self.paths.append(r["output_path"]);self.refresh()
+        else:self.note("Дамп сохранён, но отличается геометрия; добавьте вручную после проверки.")
+        self.dump_number.set(str(min(9999,number+1)))
+        self.acq_status.set(f"Чип {number:04d} сохранён. SHA-256 в отчёте. Замените чип при отключённой операции.")
     def pathrow(self,parent,label,var,fn):
         r=ttk.Frame(parent);r.pack(fill="x",pady=4);ttk.Label(r,text=label,width=19).pack(side="left");ttk.Entry(r,textvariable=var).pack(side="left",fill="x",expand=True,padx=5);ttk.Button(r,text="Выбрать…",command=fn).pack(side="right")
     def note(self,msg):

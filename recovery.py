@@ -5,7 +5,7 @@ from pathlib import Path
 from dataclasses import dataclass, asdict
 from safety import RecoveryError, Cancelled, regular_stat, open_regular, target_path, new_file, unlink_owned, identity, fingerprint
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 @dataclass
 class Profile:
@@ -83,7 +83,7 @@ def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambd
     if disk_usage(out.parent).free < logical_bytes: raise RecoveryError("Недостаточно места для полного логического образа")
     total=sum(counts); now=time.monotonic(); done=0
     report={"version":VERSION,"profile":asdict(p),"chips":[{"path":f.name,"pages":n} for f,n in zip(paths,counts)],"logical_bytes":logical_bytes,"physical_pages":total,"pages_written":0,"missing_pages":0,"stale_pages":0,"duplicate_pages":0,"conflicting_pages":0,"invalid_lpn":0,"empty_pages":0,"status":"incomplete","warnings":[]}
-    files=[]; original=[]; owned=None; report_owned=None; stride=p.page_size+p.spare_size
+    files=[]; original=[]; original_paths=[]; owned=None; report_owned=None; stride=p.page_size+p.spare_size
     last=0
     def track(force=False):
         nonlocal last
@@ -100,7 +100,7 @@ def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambd
         for f,count in zip(paths,counts):
             h=open_regular(f); files.append(h); st=os.fstat(h.fileno())
             if st.st_size!=count*stride+p.header_bytes or identity(st) in [x[:2] for x in original]:raise RecoveryError("Входной дамп изменился или дублируется")
-            original.append(fingerprint(st));h.seek(p.header_bytes)
+            original.append(fingerprint(st));original_paths.append(fingerprint(regular_stat(f)));h.seek(p.header_bytes)
         with new_file(out,"w+b",buffering=1024*1024) as dst:
             owned=identity(os.fstat(dst.fileno()))
             if p.mode=="oob-map":
@@ -142,8 +142,10 @@ def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambd
                         for i in range(len(files)):
                             for _ in range(n): copy_one(i)
             track(True); dst.flush(); os.fsync(dst.fileno())
-            for f,initial,path in zip(files,original,paths):
-                if fingerprint(os.fstat(f.fileno()))!=initial or fingerprint(regular_stat(path))!=initial:raise RecoveryError("Входной дамп изменился во время реконструкции")
+            for f,initial,initial_path,path in zip(files,original,original_paths,paths):
+                # Windows fstat and lstat may represent the same timestamps at different precision.
+                # Compare each method with its own initial snapshot, retaining identity checks.
+                if fingerprint(os.fstat(f.fileno()))!=initial or fingerprint(regular_stat(path))!=initial_path:raise RecoveryError("Входной дамп изменился во время реконструкции")
             h=hashlib.sha256();dst.seek(0)
             while chunk:=dst.read(4*1024*1024):
                 if cancelled(): raise Cancelled("Хеширование отменено")

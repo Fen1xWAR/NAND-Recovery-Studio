@@ -144,8 +144,7 @@ class NativeReader:
         return {"model":model,"firmware":str(r.get("firmware",""))[:80],
                 "raw_nand_candidate":model=="T76" and r.get("raw_nand_candidate") is True}
     def search(self, model, marking, cancel=lambda:False):
-        if validate_model(model)!="T76":
-            raise RecoveryError("T48/T56: нативное обнаружение есть; RAW NAND пока не реализован.")
+        validate_model(model)
         if not isinstance(marking,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._@()+/,#\-]{2,99}",marking):
             raise RecoveryError("Введите не менее трёх символов маркировки NAND")
         with tempfile.TemporaryDirectory(prefix="nrs-search-") as tmp:
@@ -219,3 +218,41 @@ class NativeReader:
                 return {**result,"output_path":str(out),"report_path":str(report)}
         except BaseException:
             unlink_owned(out,owned);unlink_owned(report,report_owned);raise
+
+def import_vendor_dump(model, row, source, output, progress=lambda *_:None, cancel=lambda:False):
+    """Import an operator-verified Xgpro Hard Copy; never controls chip power."""
+    validate_model(model);row=validate_chip(row)
+    srcpath=Path(source).expanduser().absolute()
+    out=target_path(output);report=target_path(out.with_name(out.name+".report.json"))
+    root=check_directory(out.parent);owned=report_owned=None
+    if shutil.disk_usage(out.parent).free < row["bytes"]+1024*1024:
+        raise RecoveryError("Недостаточно места для копии дампа")
+    try:
+        with open_regular(srcpath) as src:
+            before=os.fstat(src.fileno());before_path=regular_stat(srcpath)
+            if before.st_size!=row["bytes"] or before.st_nlink!=1:
+                raise RecoveryError("Размер файла не совпадает с полной NAND + OOB; проверьте Hard Copy")
+            sha=hashlib.sha256();copied=0;all_ff=True;all_zero=True
+            if cancel():raise Cancelled("Импорт отменён")
+            with new_file(out) as dst:
+                owned=identity(os.fstat(dst.fileno()))
+                while data:=src.read(4*1024*1024):
+                    if cancel():raise Cancelled("Импорт отменён")
+                    dst.write(data);sha.update(data);copied+=len(data)
+                    all_ff=all_ff and data.count(255)==len(data)
+                    all_zero=all_zero and data.count(0)==len(data)
+                    progress(copied,row["bytes"],"Копирование RAW и SHA-256")
+                dst.flush();os.fsync(dst.fileno())
+                if (copied!=row["bytes"] or fingerprint(os.fstat(src.fileno()))!=fingerprint(before)
+                    or fingerprint(regular_stat(srcpath))!=fingerprint(before_path)):
+                    raise RecoveryError("Исходный дамп изменился")
+        result={**row,"event":"acquired","model":model,"firmware":"not_checked",
+            "actual_chip_id":None,"sha256":sha.hexdigest(),"file":out.name,
+            "layout":"operator-confirmed-physical-page+spare","hardware_status":"vendor_import",
+            "uniform_data":bool(all_ff or all_zero),"verified_repeated_read":False}
+        check_directory(out.parent,root)
+        with new_file(report,"w") as f:
+            report_owned=identity(os.fstat(f.fileno()));json.dump(result,f,ensure_ascii=False,indent=2)
+        return {**result,"output_path":str(out),"report_path":str(report)}
+    except BaseException:
+        unlink_owned(out,owned);unlink_owned(report,report_owned);raise

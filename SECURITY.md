@@ -1,9 +1,9 @@
 # Security policy
 
 ## Supported development version
-The current experimental version (0.2.0) is the only version maintained.
+The current experimental version (0.2.1) is the only version maintained.
 This software is **not** a forensic-certified product. Never use irreplaceable
-media for testing. T76 native raw NAND acquisition is experimental; T48/T56 raw acquisition is disabled. A wrong chip/adapter or firmware can cause physical damage even during a read.
+media for testing. T76 native raw NAND acquisition is experimental; T48/T56 raw acquisition is disabled; their vendor-dump import does not claim chip ID or USB verification. A wrong chip/adapter or firmware can cause physical damage even during a read.
 
 ## Reporting vulnerabilities
 Do not post sensitive acquisitions, real raw dumps, recovered documents,

@@ -22,7 +22,7 @@ fn emit(value: Value) -> Result<()> {
 #[derive(Clone, Copy, Debug)]
 struct Geometry { page: u32, spare: u32, ppb: u32, blocks: u32, bytes: u64 }
 impl Geometry {
-    fn from_device(d: &Device) -> Result<Self> {
+    fn from_device(d: &Device, strict: bool) -> Result<Self> {
         if d.chip_type != ChipType::Nand as u32 || d.protocol_id != 0x2d
             || d.flags.custom_protocol || d.flags.prog_support == MP_ICSP_ONLY
             || d.flags.data_org != DataOrg::Bytes || d.chip_id == 0
@@ -46,7 +46,7 @@ impl Geometry {
         // packed SPI-NAND case; a wrapped u32 database size must not pass.
         // Never allow a partial block or a wrapping address.
         if bytes == 0 || bytes % block != 0 || bytes / block > 65535
-            || u64::from(d.page_size) != bytes / block
+            || (strict && u64::from(d.page_size) != bytes / block)
             || block > 32 * 1024 * 1024 {
             return Err("Unsupported NAND capacity or erase-block geometry".into());
         }
@@ -83,7 +83,7 @@ fn read_raw(args: &[String]) -> Result<()> {
     let paths = db(Some(alg))?;
     let device = find_device(&paths, chip, ProgrammerModel::T76)?;
     if device.name != *chip { return Err("Select the exact database name/package".into()); }
-    let g = Geometry::from_device(&device)?;
+    let g = Geometry::from_device(&device, true)?;
     if g.page != expected_page.parse::<u32>()? || g.spare != expected_spare.parse::<u32>()?
         || g.bytes != expected_bytes.parse::<u64>()? {
         return Err("Chip geometry changed since selection".into());
@@ -146,14 +146,13 @@ fn run() -> Result<()> {
         }
         [cmd, selected, filter] if cmd == "search" => {
             let m = model(selected)?;
-            if m != ProgrammerModel::T76 { return Err("T48/T56 NAND read unavailable".into()); }
             if filter.len() < 3 || filter.len() > 100 { return Err("Enter 3-100 characters of the chip marking".into()); }
             let paths = db(None)?;
             let names = list_devices_for_model(&paths, Some(filter), m)?;
             let mut found = Vec::new();
             for entry in names.into_iter().take(500) {
                 if let Ok(d) = find_device(&paths, &entry.name, m) {
-                    if let Ok(g) = Geometry::from_device(&d) {
+                    if let Ok(g) = Geometry::from_device(&d, m==ProgrammerModel::T76) {
                         found.push(g.json(&d));
                         if found.len() >= 100 { break; }
                     }
@@ -190,13 +189,13 @@ mod tests {
         d
     }
     #[test] fn geometry_includes_spare() {
-        let g=Geometry::from_device(&device()).unwrap();
+        let g=Geometry::from_device(&device(), true).unwrap();
         assert_eq!((g.page,g.spare,g.ppb,g.blocks),(2048,128,64,1024));
     }
     #[test] fn rejects_partial_block_and_wrong_type() {
         let mut d=device(); d.code_memory_size-=1;
-        assert!(Geometry::from_device(&d).is_err());
+        assert!(Geometry::from_device(&d, true).is_err());
         let mut d=device(); d.protocol_id=3;
-        assert!(Geometry::from_device(&d).is_err());
+        assert!(Geometry::from_device(&d, true).is_err());
     }
 }

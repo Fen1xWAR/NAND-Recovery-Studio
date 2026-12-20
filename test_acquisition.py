@@ -1,7 +1,7 @@
 import hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
-from acquisition import NativeReader, EXE, validate_chip, RecoveryError, Cancelled, _process
+from acquisition import NativeReader, EXE, validate_chip, RecoveryError, Cancelled, _process, import_vendor_dump
 from sys import executable
 
 ROW=dict(chip="TEST-NAND@DIP8",chip_id="0x0000c851",page_size=512,
@@ -70,6 +70,16 @@ class AcquisitionTests(unittest.TestCase):
     def test_validate_geometry_and_chip(self):
         for row in ({**ROW,"bytes":17},{**ROW,"spare_size":0},{**ROW,"chip":"--erase"},{**ROW,"chip_id":"0x00000000"},{**ROW,"bytes":True}):
             with self.assertRaises(RecoveryError):validate_chip(row)
+    def test_t48_catalog_and_vendor_import(self):
+        self.assertEqual(self.reader.search("T48","TEST"),[ROW])
+        p=self.root/"xgpro.bin";p.write_bytes(DATA)
+        r=import_vendor_dump("T48",ROW,p,self.out)
+        self.assertEqual(self.out.read_bytes(),DATA);self.assertEqual(p.read_bytes(),DATA)
+        self.assertEqual(r["hardware_status"],"vendor_import");self.assertIsNone(r["actual_chip_id"])
+    def test_t48_vendor_short_rejected(self):
+        p=self.root/"xgpro.bin";p.write_bytes(DATA[:-1])
+        with self.assertRaises(RecoveryError):import_vendor_dump("T48",ROW,p,self.out)
+        self.assertFalse(self.out.exists());self.assertEqual(p.read_bytes(),DATA[:-1])
     def test_process_json_protocol(self):
         r=_process(Path(executable),["-c",'print(\'NRS_JSON {"event":"probe","model":"T76"}\')'],self.root)
         self.assertEqual(r["model"],"T76")
