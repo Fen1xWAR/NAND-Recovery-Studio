@@ -1,0 +1,11 @@
+{
+  "page_size": 512,
+  "spare_size": 16,
+  "header_bytes": 0,
+  "mode": "oob-map",
+  "stripe_pages": 4,
+  "xor_hex": "A5",
+  "lpn_offset": 0,
+  "sequence_offset": 4,
+  "logical_pages": 2880
+}

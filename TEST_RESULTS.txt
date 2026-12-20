@@ -1,0 +1,18 @@
+test_linux_fixture (test_hardware_probe.TestHardwareProbe.test_linux_fixture) ... ok
+test_t48_t56_shared_id (test_hardware_probe.TestHardwareProbe.test_t48_t56_shared_id) ... ok
+test_t76 (test_hardware_probe.TestHardwareProbe.test_t76) ... ok
+test_unknown (test_hardware_probe.TestHardwareProbe.test_unknown) ... ok
+test_all_modes_and_files (test_recovery.Tests.test_all_modes_and_files) ... ok
+test_cancel (test_recovery.Tests.test_cancel) ... ok
+test_fat16_and_fat32 (test_recovery.Tests.test_fat16_and_fat32) ... ok
+test_invalid_geometry (test_recovery.Tests.test_invalid_geometry) ... ok
+test_mbr_offset (test_recovery.Tests.test_mbr_offset) ... ok
+test_missing_and_conflict (test_recovery.Tests.test_missing_and_conflict) ... ok
+test_no_overwrite (test_recovery.Tests.test_no_overwrite) ... ok
+test_partition_probe (test_recovery.Tests.test_partition_probe) ... ok
+test_unequal_chips (test_recovery.Tests.test_unequal_chips) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.632s
+
+OK

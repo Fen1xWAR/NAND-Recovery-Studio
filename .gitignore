@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+*.report.json
+*.tsk.log
+*.btrfs.log
+# Never commit real acquisition dumps or recovered files.
+*.bin
+*.img
+*.raw
+!demo_data/**/*.bin
+!demo_data/expected.img
+/recovered/
+/nand_demo/
