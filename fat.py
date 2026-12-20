@@ -1,8 +1,12 @@
 """Read-only FAT12/16/32 filesystem extraction, with bounded traversal."""
 from __future__ import annotations
-import json, os, re, struct
+import json, os, re, struct, unicodedata, shutil
 from pathlib import Path
-from recovery import RecoveryError, Cancelled
+from safety import RecoveryError, Cancelled, target_path, new_file, unlink_owned, identity, open_regular, check_directory, regular_stat
+
+MAX_DIRECTORY_ENTRIES=1_000_000
+MAX_ERRORS=1000
+class ExtractionLimit(RecoveryError):pass
 u16=lambda b,i:struct.unpack_from("<H",b,i)[0]
 u32=lambda b,i:struct.unpack_from("<I",b,i)[0]
 
@@ -16,14 +20,17 @@ def parse_boot(b,available):
     clusters=(total-data)//spc
     bits=12 if clusters<4085 else 16 if clusters<65525 else 32
     if (bits==32 and (roots or u16(b,22))) or (bits!=32 and (not roots or not u16(b,22))): return None
-    if ((clusters+2)*bits+7)//8 > fatsize*sec: return None
+    if clusters<1 or clusters+1>=0x0ffffff0 or ((clusters+2)*bits+7)//8 > fatsize*sec: return None
+    if bits==32 and not 2<=u32(b,44)<=clusters+1:return None
     return dict(sec=sec,spc=spc,reserved=reserved,fats=fats,roots=roots,total=total,fatsize=fatsize,rootsecs=rootsecs,data=data,clusters=clusters,bits=bits,rootcluster=u32(b,44) if bits==32 else 0)
 
 def locate(f,size,offset=None):
     if size<512: raise RecoveryError("Образ слишком мал")
-    def probe(o):
-        if o<0 or o+512>size:return None
-        f.seek(o); return parse_boot(f.read(512),size-o)
+    def probe(o,n=None):
+        if type(o) is not int or o<0 or o+512>size:return None
+        available=size-o if n is None else n
+        if available<512 or o+available>size:return None
+        f.seek(o); return parse_boot(f.read(512),available)
     if offset is not None:
         p=probe(offset)
         if not p: raise RecoveryError("По указанному смещению FAT не обнаружена")
@@ -35,19 +42,22 @@ def locate(f,size,offset=None):
     offsets=[]
     for i in range(4):
         e=mbr[446+16*i:462+16*i]
-        if e[4] in (1,4,6,0x0b,0x0c,0x0e,0x11,0x14,0x16,0x1b,0x1c,0x1e): offsets.append(u32(e,8)*512)
+        if e[4] in (1,4,6,0x0b,0x0c,0x0e,0x11,0x14,0x16,0x1b,0x1c,0x1e):
+            start,n=struct.unpack_from("<II",e,8)
+            if start and n:offsets.append((start*512,n*512))
     if any(mbr[450+16*i]==0xee for i in range(4)):
         for ss in (512,4096):
             f.seek(ss); g=f.read(ss)
-            if g[:8]!=b"EFI PART":continue
+            if len(g)<92 or g[:8]!=b"EFI PART":continue
             entries=struct.unpack_from("<Q",g,72)[0]; n=u32(g,80); es=u32(g,84)
-            if not (128<=es<=4096 and 0<n<=4096):continue
+            if not (128<=es<=4096 and 0<n<=4096 and entries*ss+n*es<=size):continue
             for i in range(n):
                 f.seek(entries*ss+i*es); en=f.read(es)
                 if len(en)<56 or en[:16]==b"\0"*16:continue
-                offsets.append(struct.unpack_from("<Q",en,32)[0]*ss)
-    for o in offsets:
-        p=probe(o)
+                a,b=struct.unpack_from("<QQ",en,32)
+                if a and a<=b and (b+1)*ss<=size:offsets.append((a*ss,(b-a+1)*ss))
+    for o,n in offsets:
+        p=probe(o,n)
         if p:return o,p
     raise RecoveryError("FAT12/16/32 не обнаружена. Для NTFS, exFAT, ext4 используйте внешний TSK или проверьте смещение.")
 
@@ -55,8 +65,9 @@ class FAT:
     def __init__(self,f,offset,p):
         self.f=f; self.o=offset; self.p=p; self.cs=p["sec"]*p["spc"]; self.maxc=p["clusters"]+1
         self.fato=offset+p["reserved"]*p["sec"]
-        self.datao=offset+p["data"]*p["sec"]
+        self.datao=offset+p["data"]*p["sec"];self.end=offset+p["total"]*p["sec"];self.directory_entries=0
     def read(self,off,n):
+        if off<self.o or n<0 or off+n>self.end:raise RecoveryError("Чтение за пределами FAT-раздела")
         self.f.seek(off); b=self.f.read(n)
         if len(b)!=n: raise RecoveryError("Неожиданный конец образа")
         return b
@@ -65,12 +76,18 @@ class FAT:
             v=u16(self.read(self.fato+c+c//2,2),0); v=v>>4 if c&1 else v&0xfff; end=0xff8
         elif self.p["bits"]==16:v=u16(self.read(self.fato+c*2,2),0); end=0xfff8
         else:v=u32(self.read(self.fato+c*4,4),0)&0xfffffff; end=0xffffff8
+        if end-8<=v<end:raise RecoveryError("FAT: зарезервированный или bad cluster")
         return None if v>=end else v
     def chain(self,c):
-        visited=set()
+        # Sparse bitmap avoids one Python object per cluster.
+        visited={}
         while c is not None:
-            if not 2<=c<=self.maxc or c in visited:raise RecoveryError("Повреждённая или циклическая цепочка FAT")
-            visited.add(c);yield c;c=self.next(c)
+            if not 2<=c<=self.maxc:raise RecoveryError("Повреждённая цепочка FAT")
+            page,bit=divmod(c,32768);block=visited.get(page)
+            if block is None:block=visited[page]=bytearray(4096)
+            index,shift=divmod(bit,8);mask=1<<shift
+            if block[index]&mask:raise RecoveryError("Циклическая цепочка FAT")
+            block[index]|=mask;yield c;c=self.next(c)
     def cluster(self,c):return self.read(self.datao+(c-2)*self.cs,self.cs)
     def directory(self,c=None):
         if c is None and self.p["bits"]!=32:
@@ -80,11 +97,17 @@ class FAT:
         lfn=[]
         for block in blocks:
             for i in range(0,len(block),32):
+                self.directory_entries+=1
+                if self.directory_entries>MAX_DIRECTORY_ENTRIES:raise ExtractionLimit("Превышен лимит записей каталога")
                 e=block[i:i+32]
                 if len(e)<32:return
                 if e[0]==0:return
                 if e[0]==0xe5:lfn=[];continue
-                if e[11]==0xf:lfn.append(e);continue
+                if e[11]==0xf:
+                    if e[0]&0x40:lfn=[]
+                    if len(lfn)<20:lfn.append(e)
+                    else:lfn=[]
+                    continue
                 if e[11]&8:lfn=[];continue
                 base=e[:8].rstrip(b" ");ext=e[8:11].rstrip(b" ")
                 if base and base[0]==5:base=b"\xe5"+base[1:]
@@ -101,54 +124,71 @@ class FAT:
                 yield name,bool(e[11]&16),cl,u32(e,28)
 
 def safe(name):
-    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",name).strip(" .")
+    name=unicodedata.normalize("NFC",name)
+    name="".join("_" if unicodedata.category(c) in ("Cc","Cf","Cs") else c for c in name)
+    name=re.sub(r'[<>:"/\\|?*]',"_",name).strip(" .")
+    # Limit UTF-8 bytes, not just characters; retain room for collision suffixes.
+    name=name.encode("utf-8",errors="replace")[:160].decode("utf-8",errors="ignore").rstrip(" .")
     if not name or name in (".",".."):name="_unnamed"
-    if name.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}:name="_"+name
-    return name[:160]
+    stem=name.split(".")[0].rstrip(" ").upper()
+    reserved={"CON","PRN","AUX","NUL","CONIN$","CONOUT$",*(f"COM{i}" for i in "0123456789¹²³"),*(f"LPT{i}" for i in "0123456789¹²³")}
+    if stem in reserved:name="_"+name
+    return name
 
 def extract_fat(image,destination,offset=None,progress=lambda *_:None,cancelled=lambda:False):
-    image=Path(image).resolve(strict=True); dest=Path(destination).resolve()
-    if dest.exists():raise RecoveryError("Папка извлечения должна быть новой")
-    with open(image,"rb") as f:
-        o,p=locate(f,image.stat().st_size,offset)
-        fat=FAT(f,o,p); dest.mkdir()
-        result={"filesystem":"FAT"+str(p["bits"]),"offset":o,"files":0,"directories":0,"bytes":0,"errors":[]}
-        visited=set()
-        def visit(c,folder,depth=0):
+    image=Path(image).resolve(strict=True); dest=target_path(destination)
+    with open_regular(image) as f:
+        o,p=locate(f,os.fstat(f.fileno()).st_size,offset)
+        fat=FAT(f,o,p);dest.mkdir(mode=0o700);root_id=check_directory(dest)
+        result={"filesystem":"FAT"+str(p["bits"]),"offset":o,"files":0,"directories":0,"bytes":0,"errors":[],"error_count":0}
+        visited=set();written=0;budget=p["total"]*p["sec"]
+        def record(path,exc):
+            result["error_count"]+=1
+            if len(result["errors"])<MAX_ERRORS:result["errors"].append({"path":str(path),"error":str(exc)[:2048]})
+        def visit(c,folder,depth=0,folder_id=None):
+            nonlocal written
             if depth>64:raise RecoveryError("Слишком глубокая вложенность")
-            if c is not None:
-                if c in visited:raise RecoveryError("Повторная ссылка на каталог")
-                visited.add(c)
-            used={"_recovery_report.json"} if depth==0 else set()
+            check_directory(dest,root_id);folder_id=check_directory(folder,folder_id)
+            # Treat a FAT32 root cluster as already visited.
+            directory_id=c if c is not None else (p["rootcluster"] if p["bits"]==32 else None)
+            if directory_id is not None:
+                if directory_id in visited:raise RecoveryError("Повторная ссылка на каталог")
+                visited.add(directory_id)
+            used={"_recovery_report.json"} if depth==0 else set();suffixes={}
             for name,isdir,cl,size in fat.directory(c):
                 if cancelled():raise Cancelled("Извлечение отменено")
-                s=safe(name);candidate=s;idx=1
-                while candidate.casefold() in used or (folder/candidate).exists():
+                check_directory(dest,root_id);check_directory(folder,folder_id)
+                s=safe(name);candidate=s;idx=suffixes.get(s.casefold(),1)
+                while candidate.casefold() in used or os.path.lexists(folder/candidate):
                     candidate=f"{s}_{idx}";idx+=1
-                used.add(candidate.casefold()); target=folder/candidate
+                    if idx>MAX_DIRECTORY_ENTRIES:raise ExtractionLimit("Превышен лимит коллизий имён")
+                suffixes[s.casefold()]=idx
+                used.add(candidate.casefold()); target=folder/candidate;owned=None
                 try:
                     if isdir:
                         if cl<2:raise RecoveryError("Неверный адрес каталога")
-                        target.mkdir();result["directories"]+=1;visit(cl,target,depth+1)
+                        target.mkdir(mode=0o700);result["directories"]+=1;visit(cl,target,depth+1,check_directory(target))
                     else:
                         remaining=size
-                        with open(target,"xb") as out:
+                        if size>budget-written:raise ExtractionLimit("Лимит извлечения: суммарная запись не может превышать размер FAT-раздела")
+                        if size>shutil.disk_usage(folder).free:raise ExtractionLimit("Недостаточно места для извлечения")
+                        with new_file(target) as out:
+                            owned=identity(os.fstat(out.fileno()))
                             if size:
                                 for k in fat.chain(cl):
                                     if cancelled():raise Cancelled("Извлечение отменено")
-                                    data=fat.cluster(k)[:remaining];out.write(data);remaining-=len(data)
+                                    data=fat.cluster(k)[:remaining];out.write(data);remaining-=len(data);written+=len(data)
                                     if not remaining:break
                             if remaining:raise RecoveryError("Цепочка короче указанного размера файла")
                         result["files"]+=1;result["bytes"]+=size
                         progress(result["files"],0,str(target.relative_to(dest)))
-                except Cancelled:
-                    if not isdir and target.exists():target.unlink()
-                    raise
+                except (Cancelled,ExtractionLimit):
+                    unlink_owned(target,owned);raise
                 except (OSError,RecoveryError) as e:
-                    result["errors"].append({"path":str(target.relative_to(dest)),"error":str(e)})
-                    if not isdir and target.exists():target.unlink()
-        try:visit(None,dest)
+                    record(target.relative_to(dest),e);unlink_owned(target,owned)
+        try:visit(None,dest,folder_id=root_id)
         except Cancelled:result["cancelled"]=True
-        except (OSError,RecoveryError) as e:result["errors"].append({"path":".","error":str(e)})
-        with open(dest/"_recovery_report.json","x",encoding="utf-8") as r:json.dump(result,r,ensure_ascii=False,indent=2)
+        except (OSError,RecoveryError) as e:record(".",e)
+        check_directory(dest,root_id)
+        with new_file(dest/"_recovery_report.json","w") as r:json.dump(result,r,ensure_ascii=False,indent=2)
         return result

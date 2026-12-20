@@ -3,10 +3,9 @@ from __future__ import annotations
 import argparse, array, hashlib, json, os, struct, time
 from pathlib import Path
 from dataclasses import dataclass, asdict
+from safety import RecoveryError, Cancelled, regular_stat, open_regular, target_path, new_file, unlink_owned, identity, fingerprint
 
-VERSION = "0.1.0"
-class RecoveryError(Exception): pass
-class Cancelled(RecoveryError): pass
+VERSION = "0.1.1"
 
 @dataclass
 class Profile:
@@ -25,13 +24,29 @@ def check_profile(p):
         if type(getattr(p,k)) is not int: raise RecoveryError(f"{k}: требуется целое число")
     if p.page_size < 512 or p.page_size > 65536 or p.page_size % 512: raise RecoveryError("Размер страницы: 512–65536, кратный 512")
     if not 0 <= p.spare_size <= 8192 or p.header_bytes < 0: raise RecoveryError("Неверный размер OOB/заголовка")
-    if p.mode not in ("interleave","concat","oob-map"): raise RecoveryError("Неизвестный режим")
+    if not isinstance(p.mode,str) or p.mode not in ("interleave","concat","oob-map"): raise RecoveryError("Неизвестный режим")
     if not 1 <= p.stripe_pages <= 65536: raise RecoveryError("Неверная ширина полосы")
     if p.mode == "oob-map":
         if not 1 <= p.logical_pages <= 16_000_000: raise RecoveryError("OOB: число логических страниц от 1 до 16 000 000 (лимит прототипа)")
         if not (0 <= p.lpn_offset <= p.spare_size-4 and 0 <= p.sequence_offset <= p.spare_size-4 and abs(p.lpn_offset-p.sequence_offset)>=4): raise RecoveryError("OOB: запишите разные непересекающиеся смещения 4-байтовых LPN и версии")
+    if not isinstance(p.xor_hex,str) or len(p.xor_hex)>131072:raise RecoveryError("XOR: ожидается строка до 131072 символов")
     try: return bytes.fromhex(p.xor_hex)
     except ValueError: raise RecoveryError("XOR: введите hex-байты, например A5 FF")
+
+def load_profile(path):
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result:raise RecoveryError("В профиле повторяется параметр")
+            result[k]=v
+        return result
+    with open_regular(Path(path).expanduser().resolve(strict=True)) as f:raw=f.read(65537)
+    if len(raw)>65536:raise RecoveryError("Профиль превышает 64 KiB")
+    try:
+        values=json.loads(raw.decode("utf-8"),object_pairs_hook=pairs)
+        if not isinstance(values,dict):raise ValueError("Ожидается объект JSON")
+        p=Profile(**values);check_profile(p);return p
+    except (ValueError,TypeError,RecursionError) as e:raise RecoveryError(f"Некорректный профиль: {e}") from e
 
 def inspect(paths, p):
     check_profile(p)
@@ -39,10 +54,12 @@ def inspect(paths, p):
     paths=[Path(x).expanduser().resolve(strict=True) for x in paths]
     if len(set(paths)) != len(paths): raise RecoveryError("Один и тот же файл добавлен дважды")
     stride=p.page_size+p.spare_size
-    sizes=[]
+    sizes=[];seen=set()
     for path in paths:
-        if not path.is_file(): raise RecoveryError(f"Не файл: {path}")
-        n=path.stat().st_size-p.header_bytes
+        st=regular_stat(path)
+        if identity(st) in seen:raise RecoveryError("Дублирование входного файла (hard link)")
+        seen.add(identity(st))
+        n=st.st_size-p.header_bytes
         if n<=0 or n%stride: raise RecoveryError(f"{path.name}: размер после заголовка не кратен {stride}; проверьте геометрию")
         sizes.append(n//stride)
     if p.mode=="interleave" and len(set(sizes))!=1: raise RecoveryError("Для чередования дампы должны содержать одинаковое число страниц. Проверьте полноту каждого чипа.")
@@ -60,16 +77,13 @@ def xor_page(data,key):
 def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambda:False):
     p=profile; key=check_profile(p)
     paths,counts,logical_bytes=inspect(paths,p)
-    out=Path(output).expanduser().resolve()
-    if out.exists(): raise RecoveryError("Выходной файл уже существует. Выберите новое имя.")
-    if not out.parent.is_dir(): raise RecoveryError("Выходная папка не существует")
-    report_path=Path(str(out)+".report.json")
-    if report_path.exists(): raise RecoveryError("Отчёт с таким именем уже существует")
+    out=target_path(output)
+    report_path=target_path(Path(str(out)+".report.json"))
     from shutil import disk_usage
     if disk_usage(out.parent).free < logical_bytes: raise RecoveryError("Недостаточно места для полного логического образа")
     total=sum(counts); now=time.monotonic(); done=0
-    report={"version":VERSION,"profile":asdict(p),"chips":[{"path":str(f),"pages":n} for f,n in zip(paths,counts)],"logical_bytes":logical_bytes,"physical_pages":total,"pages_written":0,"missing_pages":0,"stale_pages":0,"duplicate_pages":0,"conflicting_pages":0,"invalid_lpn":0,"empty_pages":0,"status":"incomplete","warnings":[]}
-    files=[]; created=False; stride=p.page_size+p.spare_size
+    report={"version":VERSION,"profile":asdict(p),"chips":[{"path":f.name,"pages":n} for f,n in zip(paths,counts)],"logical_bytes":logical_bytes,"physical_pages":total,"pages_written":0,"missing_pages":0,"stale_pages":0,"duplicate_pages":0,"conflicting_pages":0,"invalid_lpn":0,"empty_pages":0,"status":"incomplete","warnings":[]}
+    files=[]; original=[]; owned=None; report_owned=None; stride=p.page_size+p.spare_size
     last=0
     def track(force=False):
         nonlocal last
@@ -83,10 +97,12 @@ def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambd
         return raw[:p.page_size],raw[p.page_size:]
     try:
         # Open all inputs in binary read-only mode. 'xb' never replaces an existing file.
-        for f in paths:
-            h=open(f,"rb"); files.append(h); h.seek(p.header_bytes)
-        with open(out,"x+b",buffering=1024*1024) as dst:
-            created=True
+        for f,count in zip(paths,counts):
+            h=open_regular(f); files.append(h); st=os.fstat(h.fileno())
+            if st.st_size!=count*stride+p.header_bytes or identity(st) in [x[:2] for x in original]:raise RecoveryError("Входной дамп изменился или дублируется")
+            original.append(fingerprint(st));h.seek(p.header_bytes)
+        with new_file(out,"w+b",buffering=1024*1024) as dst:
+            owned=identity(os.fstat(dst.fileno()))
             if p.mode=="oob-map":
                 dst.truncate(logical_bytes)
                 seen=bytearray(p.logical_pages)
@@ -126,22 +142,23 @@ def reconstruct(paths, profile, output, progress=lambda *_:None, cancelled=lambd
                         for i in range(len(files)):
                             for _ in range(n): copy_one(i)
             track(True); dst.flush(); os.fsync(dst.fileno())
-        h=hashlib.sha256()
-        with open(out,"rb") as f:
-            while chunk:=f.read(4*1024*1024):
+            for f,initial,path in zip(files,original,paths):
+                if fingerprint(os.fstat(f.fileno()))!=initial or fingerprint(regular_stat(path))!=initial:raise RecoveryError("Входной дамп изменился во время реконструкции")
+            h=hashlib.sha256();dst.seek(0)
+            while chunk:=dst.read(4*1024*1024):
                 if cancelled(): raise Cancelled("Хеширование отменено")
                 h.update(chunk)
+            if identity(regular_stat(out))!=owned:raise RecoveryError("Выходной образ заменён во время работы")
         report["sha256"]=h.hexdigest()
         report["status"]="partial" if any(report[k] for k in ("missing_pages","conflicting_pages","invalid_lpn")) else "reconstructed_unverified"
         report["warnings"].append("No ECC/LDPC correction, controller-specific FTL, cryptographic decryption or bad-block remapping. Verify data independently.")
         report["seconds"]=round(time.monotonic()-now,3)
-        with open(report_path,"x",encoding="utf-8") as f: json.dump(report,f,indent=2,ensure_ascii=False)
+        with new_file(report_path,"w") as f:
+            report_owned=identity(os.fstat(f.fileno()));json.dump(report,f,indent=2,ensure_ascii=False)
         return report
     except BaseException:
-        if created:
-            # Remove unfinished destination only; never modify input dumps.
-            try: out.unlink()
-            except OSError: pass
+        unlink_owned(report_path,report_owned)
+        unlink_owned(out,owned)
         raise
     finally:
         for f in files: f.close()
@@ -154,7 +171,7 @@ def main():
     d=sub.add_parser("demo"); d.add_argument("folder")
     a=parser.parse_args()
     if a.cmd=="build":
-        p=Profile(**json.loads(Path(a.profile).read_text(encoding="utf-8")))
+        p=load_profile(a.profile)
         print(json.dumps(reconstruct(a.chips,p,a.output,lambda d,t,s:print(s) if d==t else None),indent=2,ensure_ascii=False))
     elif a.cmd=="extract-fat":
         from fat import extract_fat

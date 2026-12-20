@@ -11,8 +11,20 @@ test_missing_and_conflict (test_recovery.Tests.test_missing_and_conflict) ... ok
 test_no_overwrite (test_recovery.Tests.test_no_overwrite) ... ok
 test_partition_probe (test_recovery.Tests.test_partition_probe) ... ok
 test_unequal_chips (test_recovery.Tests.test_unequal_chips) ... ok
+test_bad_profile (test_security.SecurityTests.test_bad_profile) ... ok
+test_cancelled_partition_slice_cleanup (test_security.SecurityTests.test_cancelled_partition_slice_cleanup) ... ok
+test_dangling_symlink_rejected (test_security.SecurityTests.test_dangling_symlink_rejected) ... ok
+test_directory_entry_budget (test_security.SecurityTests.test_directory_entry_budget) ... ok
+test_exact_published_fixtures (test_security.SecurityTests.test_exact_published_fixtures) ... ok
+test_extraction_never_deletes_unowned_file (test_security.SecurityTests.test_extraction_never_deletes_unowned_file) ... ok
+test_hardlink_rejected (test_security.SecurityTests.test_hardlink_rejected) ... ok
+test_mbr_partition_overrun (test_security.SecurityTests.test_mbr_partition_overrun) ... ok
+test_modified_input_rejected (test_security.SecurityTests.test_modified_input_rejected) ... ok
+test_safe_names (test_security.SecurityTests.test_safe_names) ... ok
+test_short_gpt_header (test_security.SecurityTests.test_short_gpt_header) ... ok
+test_tsk_requires_absolute_named_binary (test_security.SecurityTests.test_tsk_requires_absolute_named_binary) ... ok
 
 ----------------------------------------------------------------------
-Ran 13 tests in 0.632s
+Ran 25 tests in 1.355s
 
 OK

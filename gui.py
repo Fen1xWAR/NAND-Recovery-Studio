@@ -1,19 +1,20 @@
 """Native desktop GUI. Python 3.10+ and Tk only; no third-party packages."""
-import json, queue, threading, traceback, shutil, subprocess
+import json, queue, threading
 from dataclasses import fields, asdict
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from recovery import Profile, inspect, reconstruct, RecoveryError
+from recovery import Profile, inspect, reconstruct, RecoveryError, load_profile, check_profile, VERSION
+from safety import new_file, target_path
 from fat import extract_fat
 from demo import generate
-from fs_tools import probe_partitions, restore_btrfs
+from fs_tools import probe_partitions, restore_btrfs, restore_tsk, trusted_system_tool
 from hardware_probe import scan
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__();self.title("NAND Recovery Studio  •  0.1.0");self.geometry("1060x760");self.minsize(890,660)
-        self.configure(bg="#edf1f5");self.paths=[];self.events=queue.Queue();self.stop=threading.Event();self.busy=False
+        super().__init__();self.title(f"NAND Recovery Studio  •  {VERSION}");self.geometry("1060x760");self.minsize(890,660)
+        self.configure(bg="#edf1f5");self.paths=[];self.events=queue.Queue();self.progress_lock=threading.Lock();self.pending_progress=None;self.stop=threading.Event();self.busy=False
         style=ttk.Style(self);style.theme_use("clam");style.configure("TFrame",background="#edf1f5");style.configure("TLabel",background="#edf1f5",foreground="#203044");style.configure("TLabelframe",background="#edf1f5");style.configure("TLabelframe.Label",background="#edf1f5",foreground="#203044",font=("Segoe UI",10,"bold"));style.configure("Accent.TButton",background="#214d82",foreground="white",padding=7);style.map("Accent.TButton",background=[("active","#3469a5"),("disabled","#9aa8b6")]);style.configure("TButton",padding=5)
         top=tk.Frame(self,bg="#172941",height=70);top.pack(fill="x");top.pack_propagate(False)
         tk.Label(top,text="NAND Recovery Studio",font=("Segoe UI",20,"bold"),bg="#172941",fg="white").pack(anchor="w",padx=20,pady=(8,0))
@@ -42,7 +43,7 @@ class App(tk.Tk):
         r=ttk.Frame(build);r.grid(row=2,column=0,columnspan=2,sticky="ew")
         self.checkbtn=ttk.Button(r,text="Проверить геометрию",command=self.preflight);self.checkbtn.pack(side="left")
         self.buildbtn=ttk.Button(r,text="Собрать образ SSD",style="Accent.TButton",command=self.build);self.buildbtn.pack(side="right")
-        self.img=tk.StringVar();self.dest=tk.StringVar();self.fs=tk.StringVar(value="FAT12/16/32 (встроенный)");self.offset=tk.StringVar();self.tsk=tk.StringVar(value=shutil.which("tsk_recover") or "");self.tskall=tk.BooleanVar(value=False);self.snapshots=tk.BooleanVar(value=False)
+        self.img=tk.StringVar();self.dest=tk.StringVar();self.fs=tk.StringVar(value="FAT12/16/32 (встроенный)");self.offset=tk.StringVar();self.tsk=tk.StringVar(value=trusted_system_tool("tsk_recover") or "");self.tskall=tk.BooleanVar(value=False);self.snapshots=tk.BooleanVar(value=False)
         self.pathrow(ext,"Входной образ",self.img,lambda:self.choose_open(self.img))
         self.pathrow(ext,"Новая папка",self.dest,lambda:self.choose_dir_target(self.dest))
         r=ttk.Frame(ext);r.pack(fill="x",pady=8);ttk.Label(r,text="Файловая система",width=22).pack(side="left");ttk.Combobox(r,textvariable=self.fs,values=["FAT12/16/32 (встроенный)","NTFS (TSK)","Btrfs (btrfs-progs / WSL)","Авто (TSK)","exFAT (TSK)","ext4 (TSK)"],state="readonly",width=33).pack(side="left")
@@ -99,12 +100,14 @@ class App(tk.Tk):
     def load_profile(self):
         p=filedialog.askopenfilename(filetypes=[("JSON","*.json")])
         if p:
-            try:self.applyprofile(Profile(**json.loads(Path(p).read_text(encoding="utf-8"))))
+            try:self.applyprofile(load_profile(p))
             except Exception as e:messagebox.showerror("Профиль",str(e))
     def save_profile(self):
         p=filedialog.asksaveasfilename(defaultextension=".json")
         if p:
-            try:Path(p).write_text(json.dumps(asdict(self.profile()),indent=2),encoding="utf-8")
+            try:
+                profile=self.profile();check_profile(profile)
+                with new_file(target_path(p),"w") as f:json.dump(asdict(profile),f,indent=2)
             except Exception as e:messagebox.showerror("Профиль",str(e))
     def preflight(self):
         try:
@@ -120,13 +123,16 @@ class App(tk.Tk):
     def start(self,work,on_success):
         if self.busy:return
         self.busy=True;self.stop.clear();self.progress["value"]=0
+        with self.progress_lock:self.pending_progress=None
         self.status.set("Выполняется…");self.cancelbtn.config(state="normal")
         for b in (self.buildbtn,self.extbtn,self.checkbtn):b.config(state="disabled")
         def run():
             try:self.events.put(("done",work(),on_success))
             except Exception as e:self.events.put(("error",str(e),None))
         threading.Thread(target=run,daemon=True).start()
-    def notify(self,n,total,msg):self.events.put(("progress",(n,total,msg),None))
+    def notify(self,n,total,msg):
+        # Coalesce progress to prevent millions of directory events filling RAM.
+        with self.progress_lock:self.pending_progress=(n,total,msg)
     def build(self):
         try:
             paths=list(self.paths);profile=self.profile();out=self.output.get().strip()
@@ -149,28 +155,21 @@ class App(tk.Tk):
             if self.fs.get().startswith("FAT"):
                 self.start(lambda:extract_fat(image,dest,offset,self.notify,self.stop.is_set),lambda r:None)
             elif self.fs.get().startswith("Btrfs"):
+                if not messagebox.askyesno("Внешняя утилита","Btrfs обрабатывается внешней утилитой. Для неизвестных образов рекомендуется изолированная ВМ без повышенных прав. Продолжить?"):return
                 snapshots=self.snapshots.get();self.start(lambda:restore_btrfs(image,dest,offset,snapshots,self.notify,self.stop.is_set),lambda r:None)
             else:
                 exe=self.tsk.get().strip();typ={"Авто (TSK)":None,"NTFS (TSK)":"ntfs","exFAT (TSK)":"exfat","ext4 (TSK)":"ext4"}[self.fs.get()];allfiles=self.tskall.get()
                 if not exe:raise RecoveryError("Укажите установленный tsk_recover")
                 if offset is not None and (offset<0 or offset%512):raise RecoveryError("Для TSK смещение кратно 512 байтам")
-                def work():
-                    out=Path(dest).resolve();src=Path(image).resolve(strict=True)
-                    if out.exists():raise RecoveryError("Нужна новая папка")
-                    out.mkdir();args=[str(Path(exe).resolve()),"-e" if allfiles else "-a","-i","raw","-b","512"]
-                    if typ:args+=["-f",typ]
-                    if offset is not None:args+=["-o",str(offset//512)]
-                    args +=[str(src),str(out)]
-                    # Capture subprocess output to file, avoiding a pipe deadlock.
-                    with open(out.parent/(out.name+".tsk.log"),"x",encoding="utf-8") as log:
-                        proc=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT)
-                        while proc.poll() is None:
-                            if self.stop.wait(.2):proc.terminate();proc.wait();raise RecoveryError("TSK отменён; частичные файлы сохранены")
-                    if proc.returncode:raise RecoveryError(f"TSK завершился кодом {proc.returncode}; проверьте журнал")
-                    return {"status":"TSK finished","destination":str(out)}
-                self.start(work,lambda r:None)
+                if not messagebox.askyesno("Внешняя утилита","Используйте доверенную версию TSK. Для неизвестных образов рекомендуется изолированная ВМ без повышенных прав. Продолжить?"):return
+                self.start(lambda:restore_tsk(image,dest,exe,typ,offset,allfiles,self.stop.is_set),lambda r:None)
         except Exception as e:messagebox.showerror("Извлечение",str(e))
     def poll(self):
+        with self.progress_lock:
+            latest=self.pending_progress;self.pending_progress=None
+        if latest and self.busy:
+            n,total,msg=latest;self.status.set(msg)
+            if total:self.progress["value"]=min(100,100*n/total)
         try:
             while True:
                 k,v,cb=self.events.get_nowait()
