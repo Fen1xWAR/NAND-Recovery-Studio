@@ -10,7 +10,7 @@ from fat import extract_fat
 from demo import generate
 from fs_tools import probe_partitions, restore_btrfs, restore_tsk, trusted_system_tool
 from hardware_probe import scan
-from acquisition import NativeReader, default_reader, MODELS, import_vendor_dump
+from acquisition import T48_PROFILE, NativeReader, default_reader, MODELS, import_vendor_dump
 
 class App(tk.Tk):
     def __init__(self):
@@ -57,7 +57,7 @@ class App(tk.Tk):
         self.extbtn=ttk.Button(ext,text="Извлечь файлы",style="Accent.TButton",command=self.extract);self.extbtn.pack(anchor="e")
         status=ttk.Frame(body);status.pack(fill="x",pady=(8,4));self.status=tk.StringVar(value="Готов к работе");ttk.Label(status,textvariable=self.status).pack(side="left");ttk.Button(status,text="Найти XGecu USB",command=self.find_programmers).pack(side="right",padx=4);self.cancelbtn=ttk.Button(status,text="Отмена",command=self.stop.set,state="disabled");self.cancelbtn.pack(side="right")
         self.progress=ttk.Progressbar(body,maximum=100);self.progress.pack(fill="x");self.log=tk.Text(body,height=7,font=("Consolas",10),bg="#f8fafc",fg="#203044",relief="flat",state="disabled");self.log.pack(fill="both",pady=(8,0))
-        self.note("Режим только чтения. T76 — экспериментальное нативное чтение с OOB; T48/T56 — обнаружение, каталог и проверяемый импорт RAW из Xgpro.")
+        self.note("Режим только чтения. T48 — экспериментальная SPI NAND без Xgpro; T76 — экспериментальное RAW с OOB; T56 — каталог и импорт.")
         self.after(100,self.poll);self.protocol("WM_DELETE_WINDOW",self.close)
         if self.reader_path.get():self.after(250,self.detect_reader)
     def acquisition_tab(self,parent):
@@ -95,8 +95,9 @@ class App(tk.Tk):
         ttk.Spinbox(r,textvariable=self.dump_number,from_=1,to=9999,width=9).pack(side="left",padx=5)
         self.readbtn=ttk.Button(r,text="Читать NAND",style="Accent.TButton",command=self.read_chip);self.readbtn.pack(side="right")
         self.importbtn=ttk.Button(r,text="Импорт RAW из Xgpro",command=self.import_chip);self.importbtn.pack(side="right",padx=5)
-        self.acq_buttons=(self.detectbtn,self.searchbtn,self.readbtn,self.importbtn)
-        ttk.Label(parent,text="T76: экспериментальный USB-драйвер, однокристальная x8 NAND с OOB. T48/T56: обнаружение и каталог NAND; чтение через Xgpro, затем импорт RAW. Не используйте единственную копию важных данных. Сверьте напряжение, корпус, адаптер и распиновку по документации. Сначала тест на ненужном чипе.",wraplength=820).pack(anchor="w",pady=8)
+        self.samplebtn=ttk.Button(r,text="Тест 1 страницы",command=lambda:self.read_chip(sample=True));self.samplebtn.pack(side="right",padx=5)
+        self.acq_buttons=(self.detectbtn,self.searchbtn,self.readbtn,self.importbtn,self.samplebtn)
+        ttk.Label(parent,text="T48: только W25N01GVZEIG@WSON8-T48, медленный SPI через GPIO, без Xgpro и algorithm.xml. T76: экспериментальный RAW с OOB. T56: импорт RAW. Не используйте единственную копию важных данных. Сверьте напряжение, корпус, адаптер и распиновку по документации. Сначала тест на ненужном чипе.",wraplength=820).pack(anchor="w",pady=8)
         ttk.Label(parent,text="После чтения замените чип и нажмите «Читать NAND» снова. Полные дампы появятся в реконструкции; номер увеличивается автоматически.",wraplength=820).pack(anchor="w",pady=4)
     def choose_dump_dir(self):
         p=filedialog.askdirectory(title="Папка для исходных дампов всех чипов SSD")
@@ -135,19 +136,27 @@ class App(tk.Tk):
     def show_chip(self,event=None):
         row=self.catalog.get(self.selected_chip.get())
         if row:self.geometry_info.set(f"{row['page_size']} + {row['spare_size']} OOB, {row['pages_per_block']} стр./блок; {row['blocks']:,} блоков; RAW {row['bytes']:,} байт; ID {row['chip_id']}")
-    def read_chip(self):
+    def read_chip(self,sample=False):
         if self.busy:return
         try:
             model=self.programmer_model.get();row=self.catalog.get(self.selected_chip.get());folder=self.dump_dir.get().strip();algorithm=self.algorithm_path.get().strip()
-            if model!="T76":raise RecoveryError("Нативный RAW-протокол T48/T56 ещё не реализован. Считайте чип Xgpro Hard Copy + OOB, затем нажмите «Импорт RAW из Xgpro».")
+            if model not in ("T48","T76") or (sample and model!="T48"):raise RecoveryError("Этот режим нативного чтения пока недоступен")
             if not row:raise RecoveryError("Сначала выберите точную модель в каталоге NAND")
-            if not folder or not algorithm:raise RecoveryError("Укажите папку дампов и algorithm.xml")
+            if not folder or (model=="T76" and not algorithm):raise RecoveryError("Укажите папку дампов (и algorithm.xml для T76)")
+            if model=="T48" and row!=T48_PROFILE:raise RecoveryError("Для T48 выберите профиль W25N01GVZEIG@WSON8-T48")
             number=int(self.dump_number.get())
             if not 1<=number<=9999:raise RecoveryError("Номер чипа: 1–9999")
-            path=Path(folder).resolve()/f"chip_{number:04d}.bin";reader=NativeReader(self.reader_path.get().strip())
+            path=Path(folder).resolve()/f"chip_{number:04d}{'.sample' if sample else ''}.bin";reader=NativeReader(self.reader_path.get().strip())
+            if model=="T48" and not messagebox.askyesno("T48 — только тестовый чип",
+                "Подтвердите W25N01GVZEIG (WSON8), прямой DIP8-адаптер с подтяжкой CS/HOLD к VCC, правильное расположение и проверенное мультиметром питание 3,0 В согласно HARDWARE.md. Не подключайте NAND SSD BGA, другие чипы, переходники 1,8 В или важные данные. Полный дамп может занять дни или недели. Продолжить?"):return
             if not messagebox.askyesno("Экспериментальное чтение",f"Чип {row['chip']} • {model}.\n\nПодтвердите точную маркировку, корпус, питание и адаптер согласно документации. Только тестовый чип, не единственная копия данных. Эта реализация не подтверждена нами на реальном оборудовании и рассчитана на один LUN/plane. Продолжить?"):return
-            def done(r):self.accept_acquisition(r,number)
-            self.start(lambda:reader.read(model,row,algorithm,path,self.notify,self.stop.is_set),done)
+            def done(r):
+                if sample:
+                    self.acq_status.set("Тест: 2112 байт, ID и повтор страницы совпали. Образ не добавлен.")
+                    self.note(f"Тестовая страница: {r['output_path']} • SHA-256 {r['sha256']}")
+                    if r.get("uniform_data"):self.note("Страница целиком 00/FF — результат не подтверждает корректность данных.")
+                else:self.accept_acquisition(r,number)
+            self.start(lambda:reader.read(model,row,algorithm,path,self.notify,self.stop.is_set,sample=sample),done)
         except Exception as e:messagebox.showerror("Чтение NAND",str(e))
     def import_chip(self):
         if self.busy:return

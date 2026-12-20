@@ -1,7 +1,7 @@
 import hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
-from acquisition import NativeReader, EXE, validate_chip, RecoveryError, Cancelled, _process, import_vendor_dump
+from acquisition import NativeReader, EXE, validate_chip, RecoveryError, Cancelled, _process, import_vendor_dump, T48_PROFILE
 from sys import executable
 
 ROW=dict(chip="TEST-NAND@DIP8",chip_id="0x0000c851",page_size=512,
@@ -9,12 +9,19 @@ ROW=dict(chip="TEST-NAND@DIP8",chip_id="0x0000c851",page_size=512,
 DATA=bytes(range(256))*12+bytes(range(96))
 
 class FakeDriver:
-    def __init__(self): self.calls=[];self.mode="T76";self.complete=True;self.short=False;self.bad_id=False
+    def __init__(self): self.calls=[];self.mode="T76";self.complete=True;self.short=False;self.bad_id=False;self.sample_as_full=False
     def __call__(self, exe,args,cwd,**kw):
         self.calls.append(args[0])
-        if args[0]=="version":return {"event":"version","abi":1,"driver":"minipro-core 0.16.0"}
-        if args[0]=="probe":return {"event":"probe","model":self.mode,"firmware":"test","raw_nand_candidate":self.mode=="T76"}
+        if args[0]=="version":return {"event":"version","abi":2,"driver":"minipro-core 0.16.0"}
+        if args[0]=="probe":return {"event":"probe","model":self.mode,"firmware":"test","raw_nand_candidate":self.mode in ("T48","T76")}
         if args[0]=="search":return {"event":"catalog","chips":[ROW]}
+        if args[0]=="sample":
+            assert args[1:4]==["T48",T48_PROFILE["chip"],"-"]
+            data=bytes(range(256))*8+bytes(range(64))
+            Path(args[4]).write_bytes(data[:-1] if self.short else data)
+            return {**T48_PROFILE,"event":"complete","model":"T48","layout":"physical-page+spare",
+                    "firmware":"test","bytes":2112,"backend":"t48-spi-bitbang","complete_chip":self.sample_as_full,
+                    "verified_first_page":True,"chip_id":"0x0000dead" if self.bad_id else T48_PROFILE["chip_id"]}
         if args[0]=="read":
             Path(args[4]).write_bytes(DATA[:-1] if self.short else DATA)
             if not self.complete:raise Cancelled("Cancelled")
@@ -70,6 +77,33 @@ class AcquisitionTests(unittest.TestCase):
     def test_validate_geometry_and_chip(self):
         for row in ({**ROW,"bytes":17},{**ROW,"spare_size":0},{**ROW,"chip":"--erase"},{**ROW,"chip_id":"0x00000000"},{**ROW,"bytes":True}):
             with self.assertRaises(RecoveryError):validate_chip(row)
+    def test_native_t48_sample_without_algorithm(self):
+        self.driver.mode="T48"
+        self.assertTrue(self.reader.probe()["raw_nand_candidate"])
+        self.assertEqual(self.reader.read("T48",T48_PROFILE,None,self.out,sample=True)["event"],"sample")
+        self.assertEqual(self.out.stat().st_size,2112)
+        report=json.loads(self.out.with_name(self.out.name+".report.json").read_text())
+        self.assertFalse(report["complete_chip"])
+        self.assertTrue(report["verified_first_page"])
+        self.assertEqual(report["chip_bytes"],138412032)
+        self.assertEqual(report["backend"],"t48-spi-bitbang")
+    def test_t48_sample_cannot_masquerade_as_full(self):
+        self.driver.mode="T48";self.driver.sample_as_full=True
+        with self.assertRaises(RecoveryError):
+            self.reader.read("T48",T48_PROFILE,None,self.out,sample=True)
+        self.assertFalse(self.out.exists())
+    def test_t48_rejects_modified_profile(self):
+        with self.assertRaises(RecoveryError):
+            self.reader.read("T48",{**T48_PROFILE,"chip_id":"0x00efaa22"},None,self.out,sample=True)
+        self.assertEqual(self.driver.calls,[])
+    def test_t48_sample_wrong_id_and_short(self):
+        self.driver.mode="T48";self.driver.bad_id=True
+        with self.assertRaises(RecoveryError):
+            self.reader.read("T48",T48_PROFILE,None,self.out,sample=True)
+        self.driver.bad_id=False;self.driver.short=True
+        with self.assertRaises(RecoveryError):
+            self.reader.read("T48",T48_PROFILE,None,self.out,sample=True)
+        self.assertFalse(self.out.exists())
     def test_t48_catalog_and_vendor_import(self):
         self.assertEqual(self.reader.search("T48","TEST"),[ROW])
         p=self.root/"xgpro.bin";p.write_bytes(DATA)

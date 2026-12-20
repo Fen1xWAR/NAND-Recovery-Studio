@@ -1,4 +1,5 @@
 test_cancel_no_output (test_acquisition.AcquisitionTests.test_cancel_no_output) ... ok
+test_native_t48_sample_without_algorithm (test_acquisition.AcquisitionTests.test_native_t48_sample_without_algorithm) ... ok
 test_no_overwrite (test_acquisition.AcquisitionTests.test_no_overwrite) ... ok
 test_pre_cancel (test_acquisition.AcquisitionTests.test_pre_cancel) ... ok
 test_probe_and_catalog (test_acquisition.AcquisitionTests.test_probe_and_catalog) ... ok
@@ -7,6 +8,9 @@ test_process_no_override_env (test_acquisition.AcquisitionTests.test_process_no_
 test_short_dump_rejected (test_acquisition.AcquisitionTests.test_short_dump_rejected) ... ok
 test_success_and_report (test_acquisition.AcquisitionTests.test_success_and_report) ... ok
 test_t48_catalog_and_vendor_import (test_acquisition.AcquisitionTests.test_t48_catalog_and_vendor_import) ... ok
+test_t48_rejects_modified_profile (test_acquisition.AcquisitionTests.test_t48_rejects_modified_profile) ... ok
+test_t48_sample_cannot_masquerade_as_full (test_acquisition.AcquisitionTests.test_t48_sample_cannot_masquerade_as_full) ... ok
+test_t48_sample_wrong_id_and_short (test_acquisition.AcquisitionTests.test_t48_sample_wrong_id_and_short) ... ok
 test_t48_t56_blocked (test_acquisition.AcquisitionTests.test_t48_t56_blocked) ... ok
 test_t48_vendor_short_rejected (test_acquisition.AcquisitionTests.test_t48_vendor_short_rejected) ... ok
 test_validate_geometry_and_chip (test_acquisition.AcquisitionTests.test_validate_geometry_and_chip) ... ok
@@ -39,6 +43,6 @@ test_short_gpt_header (test_security.SecurityTests.test_short_gpt_header) ... ok
 test_tsk_requires_absolute_named_binary (test_security.SecurityTests.test_tsk_requires_absolute_named_binary) ... ok
 
 ----------------------------------------------------------------------
-Ran 39 tests in 1.431s
+Ran 43 tests in 1.347s
 
 OK

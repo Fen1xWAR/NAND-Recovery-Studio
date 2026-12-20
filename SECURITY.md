@@ -1,9 +1,9 @@
 # Security policy
 
 ## Supported development version
-The current experimental version (0.2.1) is the only version maintained.
+The current experimental version (0.2.2) is the only version maintained.
 This software is **not** a forensic-certified product. Never use irreplaceable
-media for testing. T76 native raw NAND acquisition is experimental; T48/T56 raw acquisition is disabled; their vendor-dump import does not claim chip ID or USB verification. A wrong chip/adapter or firmware can cause physical damage even during a read.
+media for testing. T76 native raw NAND acquisition is experimental; T48 has a profile-locked experimental software SPI path; T56 raw acquisition is disabled; vendor-dump import does not claim chip ID or USB verification. A wrong chip/adapter or firmware can cause physical damage even during a read.
 
 ## Reporting vulnerabilities
 Do not post sensitive acquisitions, real raw dumps, recovered documents,
@@ -31,7 +31,7 @@ reporting is enabled, use the repository's Security tab.
   dedicated non-admin VM with an isolated destination for suspicious images.
   Never mount or execute recovered content automatically. A cancellation kills
   the local child process; WSL process termination is not hardware-verified.
-- The native worker uses minipro-core 0.16.0 (GPL-3.0-or-later) and exposes only probe, catalog and read. Use only a trusted locally built executable and trusted compatible algorithm.xml. It checks physical model and chip ID, size/OOB, and creates a new file. No voltage overrides or flash/erase operations. Do not treat this as a hardware write blocker. Cancellation is cooperative; disconnect USB if the worker hangs.
+- The native worker uses minipro-core 0.16.0 (GPL-3.0-or-later) and exposes only probe, catalog, sample and read. Use only a trusted locally built executable and trusted compatible algorithm.xml for T76 only. It checks physical model and chip ID, size/OOB, and creates a new file. No voltage overrides or flash/erase operations. T48 uses a fixed 3.0 V DAC profile, refuses all non-matching IDs, non-empty BBM LUTs and unexpected configuration; only volatile B0 ECC/BUF writes (08/18) are permitted. No WREN, OTP, array program/erase or LUT writes. First page is read twice; this is not complete dump verification. Do not treat this as a hardware write blocker. Cancellation is cooperative; disconnect USB if the worker hangs.
 - CI uses read-only repository permission, commit-pinned official actions,
   no credential persistence and no pull_request_target workflow. Dependabot
   checks updates. Tests use synthetic fixtures only.

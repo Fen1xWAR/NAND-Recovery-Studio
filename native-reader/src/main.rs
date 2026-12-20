@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use std::{env, fs::OpenOptions, io::{self, Write}, path::Path, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const ABI: u64 = 1;
+const ABI: u64 = 2;
+mod spi_nand;
 
 fn emit(value: Value) -> Result<()> {
     let mut out = io::stdout().lock();
@@ -75,8 +76,9 @@ fn read_raw(args: &[String]) -> Result<()> {
     let [chosen, chip, algorithm, output, cancel, expected_page, expected_spare, expected_bytes] = args else {
         return Err("Invalid read arguments".into());
     };
+    if model(chosen)? == ProgrammerModel::T48 { return spi_nand::read(args,false); }
     if model(chosen)? != ProgrammerModel::T76 {
-        return Err("Raw NAND protocol is implemented only for T76; T48/T56 are discovery-only".into());
+        return Err("T56 raw NAND is not implemented".into());
     }
     let alg = Path::new(algorithm);
     if !alg.is_file() { return Err("Local algorithm.xml is required".into()); }
@@ -142,11 +144,14 @@ fn run() -> Result<()> {
         [cmd] if cmd == "probe" => {
             let h = MiniproHandle::open()?;
             emit(json!({"event":"probe","model":h.info.model.to_string(),
-                "firmware":h.info.firmware_str,"raw_nand_candidate":h.info.model==ProgrammerModel::T76}))
+                "firmware":h.info.firmware_str,"raw_nand_candidate":matches!(h.info.model,ProgrammerModel::T48|ProgrammerModel::T76)}))
         }
         [cmd, selected, filter] if cmd == "search" => {
             let m = model(selected)?;
             if filter.len() < 3 || filter.len() > 100 { return Err("Enter 3-100 characters of the chip marking".into()); }
+            if m==ProgrammerModel::T48 && spi_nand::CHIP.to_ascii_uppercase().contains(&filter.to_ascii_uppercase()) {
+                return emit(json!({"event":"catalog","chips":[spi_nand::profile()]}));
+            }
             let paths = db(None)?;
             let names = list_devices_for_model(&paths, Some(filter), m)?;
             let mut found = Vec::new();
@@ -161,7 +166,8 @@ fn run() -> Result<()> {
             emit(json!({"event":"catalog","chips":found}))
         }
         [cmd, rest @ ..] if cmd == "read" => read_raw(rest),
-        _ => Err("Allowed commands: version, probe, search, read".into()),
+        [cmd, rest @ ..] if cmd == "sample" => spi_nand::read(rest,true),
+        _ => Err("Allowed commands: version, probe, search, sample, read".into()),
     }
 }
 fn main() {
